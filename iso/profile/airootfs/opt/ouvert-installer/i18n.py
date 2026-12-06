@@ -273,6 +273,15 @@ STRINGS = {
     "username": {"ru": "Имя пользователя", "en": "Username"},
     "password": {"ru": "Пароль", "en": "Password"},
     "password2": {"ru": "Повтор пароля", "en": "Repeat password"},
+    "root_password": {"ru": "Пароль root (необязательно)", "en": "Root password (optional)"},
+    "root_password2": {"ru": "Повтор пароля root", "en": "Repeat root password"},
+    "root_password_note": {
+        "ru": "Оставьте пустым, чтобы root остался заблокирован. Для администрирования используйте sudo.",
+        "en": "Leave blank to keep root locked. Use sudo for administration.",
+    },
+    "root_password_status": {"ru": "Учётная запись root", "en": "Root account"},
+    "root_password_set": {"ru": "Пароль задан", "en": "Password set"},
+    "root_password_locked": {"ru": "Заблокирована", "en": "Locked"},
     "hostname": {"ru": "Имя компьютера", "en": "Hostname"},
 
     "desktop_title": {"ru": "Выбор рабочего окружения", "en": "Choose your desktop"},
@@ -297,13 +306,13 @@ STRINGS = {
     "repo_title": {"ru": "Дополнительные репозитории", "en": "Additional repositories"},
     "adv_title": {"ru": "Ядро и репозитории", "en": "Kernel & repositories"},
     "kern_label": {"ru": "Ядро Linux", "en": "Linux kernel"},
-    "kern_ouvert": {"ru": "linux-ouvert — родное, CachyOS + BORE", "en": "linux-ouvert — native, CachyOS + BORE"},
+    "kern_ouvert": {"ru": "linux-cachyos-bore — CachyOS + BORE", "en": "linux-cachyos-bore — CachyOS + BORE"},
     "kern_linux": {"ru": "linux — ванильное арчевское", "en": "linux — vanilla Arch"},
-    "kern_both": {"ru": "linux-ouvert + lts — запасное в GRUB", "en": "linux-ouvert + lts — GRUB fallback"},
+    "kern_both": {"ru": "linux-cachyos-bore + lts — запасное в GRUB", "en": "linux-cachyos-bore + lts — GRUB fallback"},
     "kern_lts": {"ru": "linux-lts — долгоживущее, для старого железа", "en": "linux-lts — long-term, for older hardware"},
     "kern_note": {
-        "ru": "Не уверены — оставьте linux-ouvert. «+ lts» даёт второй пункт\nв меню загрузки: если основное ядро сломается, загрузитесь с запасного.",
-        "en": "Not sure — keep linux-ouvert. “+ lts” adds a second\nboot menu entry: if the main kernel breaks, boot the fallback.",
+        "ru": "Не уверены — оставьте linux-cachyos-bore. «+ lts» даёт второй пункт\nв меню загрузки: если основное ядро сломается, загрузитесь с запасного.",
+        "en": "Not sure — keep linux-cachyos-bore. “+ lts” adds a second\nboot menu entry: if the main kernel breaks, boot the fallback.",
     },
     "kern_pkgs": {"ru": "Пакеты", "en": "Packages"},
     "repo_multilib_note": {
@@ -327,6 +336,7 @@ STRINGS = {
     "err_no_disk": {"ru": "Выберите диск для установки.", "en": "Select a disk to install to."},
     "err_user": {"ru": "Заполните имя пользователя и пароль.", "en": "Fill in username and password."},
     "err_pass": {"ru": "Пароли не совпадают.", "en": "Passwords do not match."},
+    "err_root_pass": {"ru": "Пароли root не совпадают.", "en": "Root passwords do not match."},
     # --- Патч 70: имя пользователя и компьютера ---
     "err_user_fmt": {
         "ru": "Имя пользователя: только строчные латинские буквы, цифры, «_» и «-».\n"
@@ -473,6 +483,12 @@ STRINGS = {
     },
     "sw_label": {"ru": "Программы", "en": "Software"},
     "sw_none": {"ru": "Не устанавливать", "en": "Do not install"},
+
+    # --- v11: две раскладки и переключение ---
+    "kb_layout1": {"ru": "Раскладка 1", "en": "Layout 1"},
+    "kb_layout2": {"ru": "Раскладка 2", "en": "Layout 2"},
+    "kb_none": {"ru": "Нет", "en": "None"},
+    "kb_toggle": {"ru": "Переключение", "en": "Switch shortcut"},
 }
 
 

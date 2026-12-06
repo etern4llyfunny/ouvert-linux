@@ -2,7 +2,7 @@
 
 PRESETS=('archiso')
 
-ALL_kver='/boot/vmlinuz-linux-ouvert'
+ALL_kver='/boot/vmlinuz-linux-cachyos-bore'
 archiso_config='/etc/mkinitcpio.conf.d/archiso.conf'
 
-archiso_image="/boot/initramfs-linux-ouvert.img"
+archiso_image="/boot/initramfs-linux-cachyos-bore.img"

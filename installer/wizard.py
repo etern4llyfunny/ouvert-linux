@@ -40,6 +40,8 @@ class InstallerWindow(QMainWindow):
             "username": "",
             "password": "",
             "password2": "",
+            "root_password": "",
+            "root_password2": "",
             "hostname": "ouvert",
             "profile": "Cinnamon",
             "profile_name": "Cinnamon",
@@ -55,7 +57,10 @@ class InstallerWindow(QMainWindow):
             "protonup": True,
             "repos": ["multilib"],
             "kb": "us_ru",
-            "kernel": "ouvert",
+            "kb_extra1": "",
+            "kb_extra2": "",
+            "kb_toggle": "grp:alt_shift_toggle",
+            "kernel": "cachyos-bore",
             # --- v4: разметка ---
             "part_mode": "wipe",       # wipe | manual
             "part_desc": "",
@@ -293,6 +298,8 @@ class InstallerWindow(QMainWindow):
             return tr("err_user_taken") % name
         if s.get("password") != s.get("password2"):
             return tr("err_pass")
+        if s.get("root_password", "") != s.get("root_password2", ""):
+            return tr("err_root_pass")
         # метка RFC 1123: до 63 символов, без «-» по краям
         if not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?",
                             s.get("hostname") or ""):

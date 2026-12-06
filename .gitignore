@@ -27,6 +27,7 @@ installer/patch_*.py
 installer/stand_gui.py
 
 installer/test_*.py
+!installer/test_root_password.py
 
 installer/tests/
 patches/

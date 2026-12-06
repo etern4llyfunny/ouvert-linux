@@ -10,6 +10,8 @@ bolt
 brltty
 btrfs-progs
 cage
+cachyos-keyring
+cachyos-mirrorlist
 clonezilla
 cloud-init
 cryptsetup
@@ -49,7 +51,7 @@ less
 lftp
 libfido2
 libusb-compat
-linux-ouvert
+linux-cachyos-bore
 linux-atm
 linux-firmware
 linux-firmware-marvell

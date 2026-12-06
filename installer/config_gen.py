@@ -88,11 +88,11 @@ def map_lsblk_fs(fstype: str, fsver: str = "") -> str:
     return ""
 
 # Kernel из lib/models/package_types.py 4.4. Других значений нет.
-# Патч 65: linux-ouvert нет в enum Kernel, но args.py:328 берёт kernels
+# Патч 65: linux-cachyos-bore нет в enum Kernel, но args.py:328 берёт kernels
 # как есть; kernels[0] = ядро по умолчанию в загрузчике (installer.py:1300).
 KERNEL_SETS = {
-    "ouvert": ["linux-ouvert"],
-    "ouvert+lts": ["linux-ouvert", "linux-lts"],
+    "cachyos-bore": ["linux-cachyos-bore"],
+    "cachyos-bore+lts": ["linux-cachyos-bore", "linux-lts"],
     "linux": ["linux"],
     "linux-lts": ["linux-lts"],
 }
@@ -1022,6 +1022,8 @@ CUSTOM_REPOS = [
 
 # Предустановка. Из нашего репо приедут и зависимости (python-steam и др.).
 PACKAGES = [
+    "cachyos-keyring",
+    "cachyos-mirrorlist",
     # наш репозиторий
     "paru",
     "ouvert-branding",  # этап 3: обои, лого, конфиг fastfetch
@@ -1088,7 +1090,7 @@ def build_config(state: dict) -> dict:
         "version": "4.4",
         "archinstall-language": "English",
         "hostname": state.get("hostname") or "ouvert",
-        "kernels": KERNEL_SETS.get(state.get("kernel") or "ouvert", ["linux-ouvert"]),
+        "kernels": KERNEL_SETS.get(state.get("kernel") or "cachyos-bore", ["linux-cachyos-bore"]),
         # removable=True — fallback /EFI/BOOT/BOOTX64.EFI. Баг 7: без него
         # система не грузится после сброса NVRAM. В v3 стояло False.
         "bootloader_config": {"bootloader": "Grub", "uki": False, "removable": True},
@@ -1138,6 +1140,8 @@ def build_creds(state: dict) -> dict:
             }
         ]
     }
+    if state.get("root_password"):
+        creds["!root-password"] = state["root_password"]
     # args.py: config.update(creds) — ключ читается из общего словаря.
     # Без пароля DiskEncryption.parse_arg молча вернёт None (шифрования не будет).
     if state.get("part_mode") != "manual" and state.get("luks") and state.get("luks_password"):

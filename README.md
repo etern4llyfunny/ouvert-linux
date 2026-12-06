@@ -11,11 +11,11 @@
 - `pkgbuilds/` — исходники собственных пакетов (брендинг, keyring)
 - `repo/` — база локального репозитория, из которого собирается ISO (сами пакеты в git не хранятся)
 
-Установленная система получает обновления своих пакетов из подписанного репозитория [ouvert-repo](https://github.com/etern4llyfunny/ouvert-repo). Ядро `linux-ouvert` — собственный пакет ядра, собранный на основе PKGBUILD CachyOS.
+Установленная система получает обновления собственных пакетов из подписанного репозитория [ouvert-repo](https://github.com/etern4llyfunny/ouvert-repo). Ядро `linux-cachyos-bore` и его обновления поступают из репозитория CachyOS.
 
 ## Сборка
 
-Нужен Arch Linux с пакетом `archiso`:
+Нужен CachyOS с пакетами `archiso`, `cachyos-keyring` и `cachyos-mirrorlist`:
 
     cd iso && sudo ./build.sh
 

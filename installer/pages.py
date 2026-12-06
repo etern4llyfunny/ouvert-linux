@@ -488,20 +488,35 @@ class UserPage(BasePage):
         self.password.setEchoMode(QLineEdit.EchoMode.Password)
         self.password2 = QLineEdit()
         self.password2.setEchoMode(QLineEdit.EchoMode.Password)
+        self.root_password = QLineEdit()
+        self.root_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.root_password2 = QLineEdit()
+        self.root_password2.setEchoMode(QLineEdit.EchoMode.Password)
         self.hostname = QLineEdit(self.state.get("hostname", "ouvert"))
 
-        for w in (self.username, self.password, self.password2, self.hostname):
+        for w in (self.username, self.password, self.password2,
+                  self.root_password, self.root_password2, self.hostname):
             w.setFixedWidth(320)
 
         self.l_user, self.l_pass, self.l_pass2, self.l_host = (QLabel() for _ in range(4))
+        self.l_root_pass = QLabel()
+        self.l_root_pass2 = QLabel()
+        self.root_note = QLabel()
+        self.root_note.setObjectName("muted")
+        self.root_note.setWordWrap(True)
         form.addRow(self.l_user, self.username)
         form.addRow(self.l_pass, self.password)
         form.addRow(self.l_pass2, self.password2)
+        form.addRow(self.l_root_pass, self.root_password)
+        form.addRow(self.l_root_pass2, self.root_password2)
+        form.addRow(QLabel(), self.root_note)
         form.addRow(self.l_host, self.hostname)
 
         self.username.textChanged.connect(lambda t: self.state.update(username=t.strip()))
         self.password.textChanged.connect(lambda t: self.state.update(password=t))
         self.password2.textChanged.connect(lambda t: self.state.update(password2=t))
+        self.root_password.textChanged.connect(lambda t: self.state.update(root_password=t))
+        self.root_password2.textChanged.connect(lambda t: self.state.update(root_password2=t))
         self.hostname.textChanged.connect(lambda t: self.state.update(hostname=t.strip()))
 
         self.body.addLayout(form)
@@ -512,6 +527,9 @@ class UserPage(BasePage):
         self.l_user.setText(tr("username"))
         self.l_pass.setText(tr("password"))
         self.l_pass2.setText(tr("password2"))
+        self.l_root_pass.setText(tr("root_password"))
+        self.l_root_pass2.setText(tr("root_password2"))
+        self.root_note.setText(tr("root_password_note"))
         self.l_host.setText(tr("hostname"))
 
 
@@ -708,6 +726,9 @@ class SummaryPage(BasePage):
         rows = [
             (tr("lang_label"), "Русский" if s.get("lang") == "ru" else "English"),
             (tr("username"), s.get("username") or ns),
+            (tr("root_password_status"),
+             tr("root_password_set") if s.get("root_password")
+             else tr("root_password_locked")),
             (tr("hostname"), s.get("hostname") or ns),
             (tr("tz_label"), s.get("timezone") or ns),
             (tr("desktop_label"), s.get("profile_name") or ns),
