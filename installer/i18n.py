@@ -427,6 +427,7 @@ STRINGS = {
 
     "progress_title": {"ru": "Установка", "en": "Installing"},
     "progress_running": {"ru": "Идёт установка. Обычно занимает 10–30 минут — не выключайте компьютер.", "en": "Installing. Usually takes 10–30 minutes — do not power off."},
+    "progress_elapsed": {"ru": "Время установки", "en": "Installation time"},
     "progress_done": {"ru": "Готово! Установка завершена.", "en": "Done! Installation complete."},
     "progress_fail": {
         "ru": "Установка не удалась. Частая причина — пропал интернет.\n"

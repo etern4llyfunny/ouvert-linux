@@ -520,7 +520,8 @@ def build_custom_commands(state: dict) -> list[str]:
     # sync/ouvert.db от pacstrap не подписана -> первый pacman -Sy у юзера
     # ругался «не найдена необходимая подпись» (замер t53, 11.11.26):
     # вычищаем и сразу тянем свежую. populate — страховка к скриптлету
-    # ouvert-keyring. Сеть могла пропасть -> || true, как у flatpak ниже.
+    # ouvert-keyring. Сеть могла пропасть или зависнуть: ограничиваем время
+    # синхронизации, чтобы она не удерживала завершение установки.
     cmds.append(
         "set -e\n"
         f"sed -i '/^\\[{REPO_NAME}\\]$/,+2d' /etc/pacman.conf\n"
@@ -529,7 +530,7 @@ def build_custom_commands(state: dict) -> list[str]:
         f"rm -f /var/lib/pacman/sync/{REPO_NAME}.db /var/lib/pacman/sync/{REPO_NAME}.db.sig"
         f" /var/lib/pacman/sync/{REPO_NAME}.files /var/lib/pacman/sync/{REPO_NAME}.files.sig\n"
         f"pacman-key --populate {REPO_NAME} || true\n"
-        "pacman -Sy || true\n"
+        "timeout -k 10s 300s pacman -Sy || true\n"
     )
 
     # Flathub. Без || true падение (нет сети) уронило бы всю установку:

@@ -5,7 +5,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, QTimer, Signal
+from PySide6.QtCore import QElapsedTimer, QProcess, QProcessEnvironment, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QTextCursor
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout,
@@ -758,6 +758,21 @@ class SummaryPage(BasePage):
 class ProgressPage(BasePage):
     def __init__(self, state: dict):
         super().__init__(state)
+        self.elapsed_label = QLabel("00:00:00")
+        self.elapsed_label.setObjectName("muted")
+        self.elapsed_label.setFont(QFont("Monospace"))
+        self.elapsed_label.hide()
+        title_row = QHBoxLayout()
+        self.layout().removeWidget(self.title)
+        title_row.addWidget(self.title)
+        title_row.addStretch()
+        title_row.addWidget(self.elapsed_label)
+        self.layout().insertLayout(0, title_row)
+        self._elapsed = QElapsedTimer()
+        self._elapsed_timer = QTimer(self)
+        self._elapsed_timer.setInterval(250)
+        self._elapsed_timer.timeout.connect(self._update_elapsed)
+
         self.status = QLabel()
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
@@ -799,6 +814,18 @@ class ProgressPage(BasePage):
         self._last = None       # Bug 68: последняя показанная строка (без дублей кадров)
         self.retranslate()
 
+    def start_elapsed_time(self) -> None:
+        self._elapsed.start()
+        self._update_elapsed()
+        self.elapsed_label.show()
+        self._elapsed_timer.start()
+
+    def _update_elapsed(self) -> None:
+        seconds = self._elapsed.elapsed() // 1000
+        hours, remainder = divmod(seconds, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        self.elapsed_label.setText(f"{hours:02d}:{minutes:02d}:{seconds:02d}")
+
     def start_install(self, config_path: Path, creds_path: Path) -> None:
         self.status.setText(tr("progress_running"))
         self._buf = ""
@@ -818,6 +845,7 @@ class ProgressPage(BasePage):
         self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.proc.readyReadStandardOutput.connect(self._append)
         self.proc.finished.connect(self._done)
+        self.proc.errorOccurred.connect(self._process_error)
         self.proc.start(
             "archinstall",
             ["--config", str(config_path), "--creds", str(creds_path), "--silent"],
@@ -890,7 +918,14 @@ class ProgressPage(BasePage):
         except Exception:
             pass
 
+    def _process_error(self, error: QProcess.ProcessError) -> None:
+        if error == QProcess.ProcessError.FailedToStart:
+            self._done(1, QProcess.ExitStatus.NormalExit)
+
     def _done(self, code: int, _status) -> None:
+        if self._elapsed.isValid() and self._elapsed_timer.isActive():
+            self._update_elapsed()
+            self._elapsed_timer.stop()
         if self._logfile:
             self._logfile.close()
             self._logfile = None
@@ -910,4 +945,6 @@ class ProgressPage(BasePage):
 
     def retranslate(self) -> None:
         self.title.setText(tr("progress_title"))
+        self.elapsed_label.setToolTip(tr("progress_elapsed"))
+        self.elapsed_label.setAccessibleName(tr("progress_elapsed"))
         self.reboot_btn.setText(tr("reboot"))

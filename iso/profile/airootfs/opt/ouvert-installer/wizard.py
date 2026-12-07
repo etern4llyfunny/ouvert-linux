@@ -326,6 +326,7 @@ class InstallerWindow(QMainWindow):
             return
         if not self._confirm_erase():
             return
+        self.progress.start_elapsed_time()
         # Патч 71 (Bug 73): сначала страница прогресса и фокус в окно лога,
         # потом прятать кнопки. Спрятанная кнопка с фокусом отдаёт его
         # следующему по Tab — логотипу, и вокруг него рисовалось кольцо.
