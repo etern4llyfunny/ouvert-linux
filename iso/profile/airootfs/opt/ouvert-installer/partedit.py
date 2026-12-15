@@ -19,6 +19,8 @@
 """
 
 import os
+import subprocess
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
@@ -213,6 +215,41 @@ def forget(disk=None):
         _PROTECT_CACHE.pop(disk, None)
 
 
+def _has_mounts_under(target: str, mounts_file: str = "/proc/mounts") -> bool:
+    prefix = target.rstrip("/") + "/"
+    try:
+        with open(mounts_file, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2 and (parts[1] == target or parts[1].startswith(prefix)):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def release_stale_mnt(
+    target: str = "/mnt",
+    live_marker: Path = Path("/run/archiso"),
+    mounts_file: str = "/proc/mounts",
+    runner=subprocess.run,
+    euid_fn=os.geteuid,
+) -> bool:
+    """Размонтирует хвосты /mnt от оборванной установки (строго в live от root)."""
+    if os.environ.get("OUVERT_DISKMAP_SAMPLE"):
+        return False
+    if not live_marker.exists() or euid_fn() != 0:
+        return False
+    if not _has_mounts_under(target, mounts_file):
+        return False
+    try:
+        r = runner(["umount", "-R", target], capture_output=True, timeout=15)
+    except Exception:
+        return False
+    forget()
+    return r.returncode == 0
+
+
 class PartitionEditor(QDialog):
     def __init__(self, disk, parent=None):
         super().__init__(parent)
@@ -281,6 +318,7 @@ class PartitionEditor(QDialog):
 
     # --- данные ---
     def reload(self):
+        release_stale_mnt()
         self.can_write, self.why_ro = partops.write_allowed(self.disk)
         # Bug 46: непустая строка = на диске ФС прямо на устройстве, без
         # таблицы разделов. Сбрасываем на КАЖДОМ reload, до всех ветвлений:

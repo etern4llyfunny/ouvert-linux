@@ -1,5 +1,6 @@
 """Страницы установщика."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -29,15 +30,28 @@ _RE_EOL = re.compile(r"\r\n|\r|\n|\x1b\[\d*[ABEF]")
 _RE_BAR = re.compile(r"\s*\[[#\-Cco ]*\]\s*(\d{1,3})%\s*$")
 
 
+# Bug 34(г): финальные/аварийные подсказки самого archinstall ведут на чужой
+# GitHub, /var/log/archinstall и интерактивный `archinstall share-log`.
+_ARCHINSTALL_TAIL_HINTS = (
+    "github.com/archlinux/archinstall",
+    "Archinstall experienced the above error",
+    "Hint: To upload the log and get a shareable URL",
+    "archinstall share-log",
+    "/var/log/archinstall",
+)
+
+
 def _clean_line(raw: str) -> str | None:
     """Строка для окна лога или None, если показывать нечего.
 
-    Промежуточные кадры прогресс-бара и строки загрузки (со скоростью)
-    выкидываем; у финального кадра «(n/m) installing foo [###] 100%»
-    срезаем сам бар и оставляем текст.
+    Промежуточные кадры прогресс-бара, строки загрузки (со скоростью) и
+    чужие подсказки archinstall выкидываем; у финального кадра
+    «(n/m) installing foo [###] 100%» срезаем сам бар и оставляем текст.
     """
     line = _ANSI.sub("", raw).rstrip()
     if not line.strip():
+        return None
+    if any(hint in line for hint in _ARCHINSTALL_TAIL_HINTS):
         return None
     m = _RE_BAR.search(line)
     if m:
@@ -51,10 +65,12 @@ def _clean_line(raw: str) -> str | None:
 # Префикс логгера "[2026-07-27 12:00:50] - INFO - ". В stdout обычно не
 # приходит (в GUI строки видны голыми), но если придёт — срежем.
 _RE_LOGPFX = re.compile(r"^\[[^\]]+\]\s*-\s*\w+\s*-\s*")
-# pacman: "(347/932) installing foo". В /var/log/archinstall/install.log
-# таких строк НЕТ (проверено на t23). Если не придут и в stdout — счётчик
-# просто не появится, остальное работает.
-_RE_PKGNUM = re.compile(r"\((\d+)/(\d+)\)\s+\w+")
+# pacman: "(347/932) installing foo". Строго действия с пакетами в начале
+# строки, чтобы не считать за пакеты «Total (n/m) 450 MiB», проверки ключей
+# и alpm-хуки «(1/14) Reloading system manager configuration...».
+_RE_PKGNUM = re.compile(
+    r"^\((\d+)/(\d+)\)\s+(?:installing|upgrading|reinstalling)\b"
+)
 # Эти две ТОЧНО есть, сняты с живого лога t23.
 _RE_PKGS = re.compile(r"Installing packages:\s*\[(.+?)\]")
 _RE_PROFILE = re.compile(r"Installing profile\s+(.+?)\s*\.{0,3}$")
@@ -62,9 +78,61 @@ _RE_PROFILE = re.compile(r"Installing profile\s+(.+?)\s*\.{0,3}$")
 _STAGE_HINTS = (
     ("fetching", "stage_db"),
     ("device modifications", "stage_disk"),
+    ("post-transaction hooks", "stage_hooks"),
+    ("executing custom command", "stage_config"),
     ("fstab", "stage_fstab"),
     ("syncing", "stage_sync"),
 )
+
+
+def _filter_display_lines(
+    raws: list[str],
+    in_custom_cmd: bool = False,
+    last: str | None = None,
+) -> tuple[list[str], bool, str | None]:
+    """Отбирает строки для окна лога, скрывая эхо custom_commands и дубли."""
+    out: list[str] = []
+    for raw in raws:
+        stripped = _ANSI.sub("", raw).rstrip()
+        if in_custom_cmd:
+            if stripped.endswith('" ...'):
+                in_custom_cmd = False
+            continue
+        plain = _RE_LOGPFX.sub("", stripped.lstrip())
+        if plain.startswith('Executing custom command "'):
+            if not stripped.endswith('" ...'):
+                in_custom_cmd = True
+            continue
+        line = _clean_line(stripped)
+        if line is None or line == last:
+            continue
+        last = line
+        out.append(line + "\n")
+    return out, in_custom_cmd, last
+
+
+INSTALL_LOG_TMP = Path("/tmp/ouvert/install.log")
+TARGET_INSTALL_LOG_REL = Path("var/log/ouvert-install.log")
+
+
+def _persist_install_log(
+    src: Path = INSTALL_LOG_TMP,
+    target_root: Path = Path("/mnt"),
+    require_mount: bool = True,
+) -> Path | None:
+    """Bug 34(г): копирует лог из tmpfs в установленную ОС (/var/log/ouvert-install.log)."""
+    try:
+        if not src.is_file():
+            return None
+        if require_mount and not os.path.ismount(target_root):
+            return None
+        dst = target_root / TARGET_INSTALL_LOG_REL
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dst)
+        os.chmod(dst, 0o600)
+        return dst
+    except OSError:
+        return None
 
 # --- v10: брендинг вывода archinstall ---
 # Меняем ТОЛЬКО фразу «Arch Linux» (с пробелом, по границам слова).
@@ -157,10 +225,19 @@ class WelcomePage(BasePage):
 class NetworkPage(BasePage):
     """Проводное — просто проверка. Wi-Fi — скан и подключение через iwd."""
 
+    _NET_PROBES = (
+        "https://archlinux.org",
+        "https://archlinux.org",
+        "https://geo.mirror.pkgbuild.com",
+        "https://github.com",
+    )
+    _NET_RETRY_MS = 400
+
     def __init__(self, state: dict):
         super().__init__(state)
         self.state.setdefault("net_ok", False)
         self._busy = False
+        self._probes: list[str] = []
 
         self.type_label = QLabel()
         self.rb_wired = QRadioButton()
@@ -242,14 +319,41 @@ class NetworkPage(BasePage):
         if self._busy:
             return
         self._busy = True
+        self._probes = list(self._NET_PROBES)
         self._set_status(tr("net_checking"))
+        self._start_probe()
+
+    def _start_probe(self) -> None:
+        if not self._probes:
+            self._finish_check(False)
+            return
+        url = self._probes.pop(0)
         self._chk = QProcess(self)
         self._chk.finished.connect(self._check_done)
-        self._chk.start("curl", ["-sI", "--max-time", "4", "https://archlinux.org"])
+        self._chk.errorOccurred.connect(self._probe_error)
+        self._chk.start(
+            "curl",
+            ["-sI", "--connect-timeout", "3", "--max-time", "4", url],
+        )
+
+    def _probe_error(self, error: QProcess.ProcessError) -> None:
+        if error == QProcess.ProcessError.FailedToStart:
+            self._check_done(1, QProcess.ExitStatus.NormalExit)
 
     def _check_done(self, code: int, _s) -> None:
+        if not self._busy:
+            return
+        if code == 0:
+            self._finish_check(True)
+            return
+        if self._probes:
+            QTimer.singleShot(self._NET_RETRY_MS, self._start_probe)
+            return
+        self._finish_check(False)
+
+    def _finish_check(self, ok: bool) -> None:
         self._busy = False
-        ok = code == 0
+        self._probes.clear()
         self.state["net_ok"] = ok
         self._set_status(tr("net_ok_msg") if ok else tr("net_fail"), ok)
 
@@ -812,6 +916,8 @@ class ProgressPage(BasePage):
         self._wbuf = ""         # v10: хвост на случай разрыва «Arch Linux»
         self._dbuf = ""         # Bug 68: хвост неполной строки для окна лога
         self._last = None       # Bug 68: последняя показанная строка (без дублей кадров)
+        self._in_custom_cmd = False   # скрытие многострочного эха custom_commands
+        self._scan_in_cmd = False
         self.retranslate()
 
     def start_elapsed_time(self) -> None:
@@ -832,11 +938,21 @@ class ProgressPage(BasePage):
         self._wbuf = ""
         self._dbuf = ""
         self._last = None
+        self._in_custom_cmd = False
+        self._scan_in_cmd = False
         self.bar.show()
         self.stage.setText(tr("stage_prepare"))
         self.stage.show()
-        Path("/tmp/ouvert").mkdir(parents=True, exist_ok=True)
-        self._logfile = open("/tmp/ouvert/install.log", "a", encoding="utf-8")
+        INSTALL_LOG_TMP.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(INSTALL_LOG_TMP.parent, 0o700)
+        except OSError:
+            pass
+        self._logfile = open(INSTALL_LOG_TMP, "a", encoding="utf-8")
+        try:
+            os.chmod(INSTALL_LOG_TMP, 0o600)
+        except OSError:
+            pass
 
         self.proc = QProcess(self)
         env = QProcessEnvironment.systemEnvironment()
@@ -862,14 +978,10 @@ class ProgressPage(BasePage):
         self._scan(text)
 
     def _show(self, raws: list[str]) -> None:
-        """Bug 68: в окно — только целые строки без ESC-кодов и кадров бара."""
-        out = []
-        for raw in raws:
-            line = _clean_line(raw)
-            if line is None or line == self._last:
-                continue
-            self._last = line
-            out.append(line + "\n")
+        """Bug 68 / 34(г): в окно — только целые чистые строки без эха custom_commands."""
+        out, self._in_custom_cmd, self._last = _filter_display_lines(
+            raws, self._in_custom_cmd, self._last
+        )
         if not out:
             return
         shown, self._wbuf = _rebrand("".join(out), self._wbuf)
@@ -883,11 +995,20 @@ class ProgressPage(BasePage):
         исключений наружу: сломанный индикатор не должен ронять установку."""
         try:
             self._buf += chunk
-            parts = self._buf.split("\n")
-            self._buf = parts.pop()          # хвост без \n оставляем на потом
+            *parts, self._buf = _RE_EOL.split(self._buf)
             for raw in parts:
-                line = _RE_LOGPFX.sub("", _ANSI.sub("", raw).strip())
+                stripped = _ANSI.sub("", raw).rstrip()
+                if self._scan_in_cmd:
+                    if stripped.endswith('" ...'):
+                        self._scan_in_cmd = False
+                    continue
+                line = _RE_LOGPFX.sub("", stripped.strip())
                 if not line:
+                    continue
+                if line.startswith('Executing custom command "'):
+                    if not stripped.endswith('" ...'):
+                        self._scan_in_cmd = True
+                    self.stage.setText(tr("stage_config"))
                     continue
 
                 m = _RE_PKGNUM.search(line)
@@ -929,6 +1050,7 @@ class ProgressPage(BasePage):
         if self._logfile:
             self._logfile.close()
             self._logfile = None
+        _persist_install_log()
         if self._dbuf:                     # Bug 68: последняя строка без перевода
             self._show([self._dbuf])
             self._dbuf = ""

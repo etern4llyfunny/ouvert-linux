@@ -471,6 +471,8 @@ STRINGS = {
     "stage_pkg": {"ru": "Пакеты: %s из %s", "en": "Packages: %s of %s"},
     "stage_fstab": {"ru": "Запись fstab…", "en": "Writing fstab…"},
     "stage_sync": {"ru": "Сброс данных на диск…", "en": "Syncing to disk…"},
+    "stage_hooks": {"ru": "Выполнение системных хуков…", "en": "Running system hooks…"},
+    "stage_config": {"ru": "Настройка системы…", "en": "Configuring system…"},
 
     # --- v10: выбор программ ---
     "sw_title": {"ru": "Программы", "en": "Software"},

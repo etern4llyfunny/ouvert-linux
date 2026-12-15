@@ -16,6 +16,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
+import overlay
 from i18n import current_lang
 from theme import C
 
@@ -313,6 +314,13 @@ class Screensaver(QWidget):
         self.step(dt, self.width(), self.height())
         self.update()
 
+    def clock_area(self):
+        """Bug 79: часы рисуем на экране панели (HOST.area), а не на втором мониторе."""
+        host = overlay.HOST
+        if host is not None and not host.area.isEmpty():
+            return host.area
+        return self.rect()
+
     # --- картинка ---
     def paintEvent(self, e) -> None:
         p = QPainter(self)
@@ -332,17 +340,18 @@ class Screensaver(QWidget):
             self._minute = now.minute
             self.shift = QPoint(random.randint(-10, 10), random.randint(-8, 8))
         clock, date = clock_text(now, current_lang(), self.zone)
-        box = self.rect().adjusted(28, 22, -28, -22).translated(self.shift)
+        c_area = self.clock_area()
+        box = c_area.adjusted(28, 22, -28, -22).translated(self.shift)
         right_bottom = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom
 
         f = QFont(self.font())
-        f.setPixelSize(max(13, self.height() // 60))
+        f.setPixelSize(max(13, c_area.height() // 60))
         p.setFont(f)
         p.setPen(QColor("#6F7C90"))
         p.drawText(box, right_bottom, date)
         lift = p.fontMetrics().height() + 6
 
-        f.setPixelSize(max(32, self.height() // 14))
+        f.setPixelSize(max(32, c_area.height() // 14))
         f.setWeight(QFont.Weight.DemiBold)
         try:
             f.setFeature(QFont.Tag("tnum"), 1)  # цифры одной ширины: секунды не дрожат

@@ -30,6 +30,11 @@ LIVE_MARKER = Path("/run/archiso")
 class InstallerWindow(QMainWindow):
     def __init__(self):
         super().__init__()
+        try:
+            from partedit import release_stale_mnt
+            release_stale_mnt()
+        except Exception:
+            pass
         # Патч 62: без рамки — кнопок свернуть/развернуть/закрыть нет
         # физически. В COSMIC (Wayland) декорации рисует композитор, и
         # убрать ОДНУ кнопку протокол не позволяет — только всю рамку.

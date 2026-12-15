@@ -5,8 +5,8 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout,
-    QLabel, QLineEdit, QPushButton, QRadioButton, QScrollArea, QSpinBox,
-    QVBoxLayout, QWidget,
+    QLabel, QLineEdit, QPushButton, QRadioButton, QScrollArea, QSizePolicy,
+    QSpinBox, QVBoxLayout, QWidget,
 )
 
 from config_gen import (
@@ -194,14 +194,14 @@ class PartitioningPage(BasePage):
         mode_row.addWidget(self.fw_label)
 
         self.body.addLayout(mode_row)
-        self.body.addSpacing(8)
+        self.body.addSpacing(4)
         self.body.addWidget(self._build_wipe_box())
         self.body.addWidget(self._build_manual_box(), 1)
 
         self.summary = QLabel()
         self.summary.setWordWrap(True)
         self.summary.setTextFormat(Qt.TextFormat.RichText)
-        self.body.addSpacing(8)
+        self.body.addSpacing(4)
         self.body.addWidget(self.summary)
 
         self.retranslate()
@@ -210,10 +210,17 @@ class PartitioningPage(BasePage):
     # --- блок «Стереть диск» ---
     def _build_wipe_box(self) -> QWidget:
         self.wipe_box = QGroupBox()
-        form = QFormLayout(self.wipe_box)
+        box_lay = QVBoxLayout(self.wipe_box)
+        box_lay.setContentsMargins(6, 2, 6, 4)
+        box_lay.setSpacing(0)
+
+        self._wipe_holder = QWidget()
+        self._wipe_holder.setStyleSheet("background: transparent;")
+        form = QFormLayout(self._wipe_holder)
         self.form = form
+        form.setContentsMargins(4, 2, 4, 2)
         form.setHorizontalSpacing(16)
-        form.setVerticalSpacing(10)
+        form.setVerticalSpacing(6)
 
         self.fs_combo = QComboBox()
         self.fs_combo.addItems(FILESYSTEMS)
@@ -254,7 +261,7 @@ class PartitioningPage(BasePage):
 
         self.luks_note = QLabel()
         self.luks_note.setObjectName("muted")
-        self.luks_note.setWordWrap(False)
+        self.luks_note.setWordWrap(True)
 
         self.l_fs, self.l_root, self.l_luks1, self.l_luks2 = (QLabel() for _ in range(4))
         form.addRow(self.l_fs, self.fs_combo)
@@ -266,6 +273,17 @@ class PartitioningPage(BasePage):
         form.addRow(self.l_luks1, self.luks_pass)
         form.addRow(self.l_luks2, self.luks_pass2)
         form.addRow(QLabel(), self.luks_note)
+
+        # Bug 77: форма со всеми полями (btrfs / отдельный /home + LUKS) не
+        # должна обрезаться в окне 920x640, а при 3 строках — не растягивать пустую рамку.
+        self.wipe_scroll = QScrollArea()
+        self.wipe_scroll.setWidgetResizable(True)
+        self.wipe_scroll.setStyleSheet("QScrollArea { background: transparent; }")
+        self.wipe_scroll.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
+        )
+        self.wipe_scroll.setWidget(self._wipe_holder)
+        box_lay.addWidget(self.wipe_scroll)
         return self.wipe_box
 
     # --- блок «Вручную» ---
@@ -303,6 +321,11 @@ class PartitioningPage(BasePage):
 
     # --- логика ---
     def on_enter(self) -> None:
+        try:
+            from partedit import release_stale_mnt
+            release_stale_mnt()
+        except Exception:
+            pass
         disk = self.state.get("disk")
         if disk:
             self.state["sector_size"] = detect_sector_size(disk)
@@ -384,8 +407,18 @@ class PartitioningPage(BasePage):
         # При сабволюмах @home заменяет отдельный раздел — так делает archinstall
 
         self.root_size.setMaximum(max(max_root_gib(s), 15))
+        self._sync_wipe_height()
 
         self._update_summary()
+
+    def _sync_wipe_height(self) -> None:
+        if not hasattr(self, "wipe_scroll"):
+            return
+        self.form.activate()
+        self._wipe_holder.adjustSize()
+        h = self._wipe_holder.sizeHint().height() + 4
+        self.wipe_scroll.setMinimumHeight(min(h, 316))
+        self.wipe_scroll.setMaximumHeight(h)
 
     def _update_summary(self) -> None:
         s = self.state
@@ -400,12 +433,12 @@ class PartitioningPage(BasePage):
                 fs = p["fs"] if p.get("format") else (p.get("cur_fs") or "—")
                 rows.append(f'{p["path"]} → {p["mountpoint"]} ({act}, {fs})')
             if not rows:
-                html = f'<p style="color:{CORAL}">⚠ {tr("err_no_root")}</p>'
+                html = f'<p style="margin:2px 0;color:{CORAL}">⚠ {tr("err_no_root")}</p>'
             else:
                 body = "<br>".join(rows)
                 html = (
-                    f'<p style="color:{TEAL};font-weight:600">{tr("part_summary")}</p>'
-                    f'<p style="color:{MUTED}">{body}</p>'
+                    f'<p style="margin:2px 0;color:{TEAL};font-weight:600">{tr("part_summary")}</p>'
+                    f'<p style="margin:2px 0;color:{MUTED}">{body}</p>'
                 )
         else:
             fs = s.get("fs", "ext4")
@@ -419,12 +452,12 @@ class PartitioningPage(BasePage):
                 bits.append("LUKS")
             bits.append("UEFI/GPT" if is_uefi() else "BIOS/MBR")
             html = (
-                f'<p style="color:{CORAL};font-weight:700">⚠ {tr("part_wipe_warn")} {disk}</p>'
-                f'<p style="color:{MUTED}">{" · ".join(bits)}</p>'
+                f'<p style="margin:2px 0;color:{CORAL};font-weight:700">⚠ {tr("part_wipe_warn")} {disk}</p>'
+                f'<p style="margin:2px 0;color:{MUTED}">{" · ".join(bits)}</p>'
             )
 
         for w in self._warnings():
-            html += f'<p style="color:{AMBER}">⚠ {w}</p>'
+            html += f'<p style="margin:2px 0;color:{AMBER}">⚠ {w}</p>'
 
         self.summary.setText(html)
         s["part_desc"] = self._plain_desc()
@@ -514,3 +547,4 @@ class PartitioningPage(BasePage):
         self.refresh_btn.setText(tr("refresh"))
         self.edit_btn.setText(tr("part_edit_btn"))
         self.no_parts.setText(tr("part_no_parts"))
+        self._sync_wipe_height()
