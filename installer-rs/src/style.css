@@ -1,0 +1,472 @@
+/* Тёмная тема Ouvert Linux — точное повторение installer/theme.py без рамок GTK */
+
+window,
+.window-bg {
+    background-color: #14191F;
+    color: #E8EDF2;
+    font-family: "Sora", "Onest", "Noto Sans", "DejaVu Sans", sans-serif;
+    font-size: 14px;
+}
+
+.installer-panel {
+    background-color: #14191F;
+    border: 1px solid #2A333D;
+}
+
+.header-bar {
+    background-color: #1C232B;
+    border-bottom: 2px solid #FF6A5C;
+    min-height: 64px;
+    padding: 0 20px;
+}
+
+.header-title {
+    font-size: 18px;
+    font-weight: 700;
+    color: #E8EDF2;
+    background: transparent;
+}
+
+.step-label {
+    color: #93A2B1;
+    font-weight: 600;
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+    background: transparent;
+}
+
+.page-title {
+    font-size: 24px;
+    font-weight: 700;
+    color: #2E9FF0;
+    background: transparent;
+}
+
+.section-title {
+    font-weight: 600;
+    color: #E8EDF2;
+    background: transparent;
+}
+
+.muted {
+    color: #93A2B1;
+    background: transparent;
+}
+
+.warning-text {
+    color: #FF6A5C;
+    font-weight: 600;
+    background: transparent;
+}
+
+.teal-text {
+    color: #5FD3C8;
+    font-weight: 600;
+    background: transparent;
+}
+
+.amber-text {
+    color: #D9A441;
+    background: transparent;
+}
+
+.blue-status {
+    color: #2E9FF0;
+    font-weight: 600;
+    background: transparent;
+}
+
+.mono-elapsed {
+    font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+    color: #93A2B1;
+    font-variant-numeric: tabular-nums;
+}
+
+/* --- Кнопки --- */
+button {
+    background-image: none;
+    background-color: #1C232B;
+    color: #E8EDF2;
+    border: 1px solid #2A333D;
+    border-radius: 6px;
+    padding: 8px 24px;
+    box-shadow: none;
+    outline: none;
+}
+
+button:hover {
+    border-color: #FF6A5C;
+    color: #FF6A5C;
+    background-color: #1C232B;
+}
+
+button:disabled {
+    color: #93A2B1;
+    border-color: #2A333D;
+    background-color: #1C232B;
+    opacity: 0.65;
+}
+
+button.primary-btn {
+    background-color: #2E9FF0;
+    color: #08121C;
+    font-weight: 600;
+    border: 2px solid transparent;
+}
+
+button.primary-btn:hover {
+    background-color: #FF6A5C;
+    color: #08121C;
+    border-color: transparent;
+}
+
+button.primary-btn:disabled {
+    background-color: #2A333D;
+    color: #93A2B1;
+    border-color: transparent;
+}
+
+button.danger-btn {
+    background-color: #FF6A5C;
+    color: #08121C;
+    font-weight: 600;
+    border: 2px solid transparent;
+}
+
+button.danger-btn:hover {
+    background-color: #E04B3A;
+    color: #08121C;
+    border-color: transparent;
+}
+
+button.kbfocus {
+    border-color: #2E9FF0;
+}
+
+button.primary-btn.kbfocus,
+button.danger-btn.kbfocus {
+    border-color: #E8EDF2;
+}
+
+/* --- Кастомная выпадашка (Combo) --- */
+button.combo-btn {
+    background-color: #1C232B;
+    color: #E8EDF2;
+    border: 1px solid #2A333D;
+    border-radius: 6px;
+    padding: 7px 10px;
+    font-weight: 400;
+}
+
+button.combo-btn:hover {
+    border-color: #57B4FF;
+    color: #E8EDF2;
+}
+
+button.combo-btn.combo-open,
+button.combo-btn.kbfocus {
+    border-color: #2E9FF0;
+    color: #E8EDF2;
+}
+
+button.combo-btn:disabled {
+    color: #93A2B1;
+    border-color: #2A333D;
+    opacity: 0.6;
+}
+
+.combo-placeholder {
+    color: #93A2B1;
+}
+
+/* --- Всплывающие меню (логотип и выпадашки) без серого пузыря GTK --- */
+popover,
+popover.background {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 0;
+}
+
+popover > arrow {
+    background: none;
+    border: none;
+    min-width: 0;
+    min-height: 0;
+}
+
+popover > contents {
+    background-color: #1C232B;
+    border: 1px solid #2A333D;
+    border-radius: 6px;
+    padding: 6px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
+}
+
+button.menu-item {
+    background-color: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 8px 28px 8px 14px;
+    color: #E8EDF2;
+    font-weight: 400;
+}
+
+button.menu-item:hover,
+button.menu-item.kbfocus {
+    background-color: rgba(46, 159, 240, 0.18);
+    color: #E8EDF2;
+    border: none;
+}
+
+button.combo-item {
+    background-color: transparent;
+    border: none;
+    border-radius: 4px;
+    padding: 6px 12px;
+    color: #E8EDF2;
+    font-weight: 400;
+}
+
+button.combo-item:hover {
+    background-color: rgba(46, 159, 240, 0.18);
+    color: #E8EDF2;
+}
+
+button.combo-item-active {
+    background-color: #2E9FF0;
+    color: #08121C;
+    font-weight: 600;
+}
+
+button.combo-item-active:hover {
+    background-color: #57B4FF;
+    color: #08121C;
+}
+
+.menu-sep {
+    background-color: #2A333D;
+    min-height: 1px;
+    margin: 4px 8px;
+}
+
+/* --- Поля ввода и SpinButton --- */
+entry,
+passwordentry > entry,
+spinbutton {
+    background-image: none;
+    background-color: #1C232B;
+    color: #E8EDF2;
+    border: 1px solid #2A333D;
+    border-radius: 6px;
+    padding: 5px 10px;
+    min-height: 24px;
+    box-shadow: none;
+    outline: none;
+}
+
+entry:focus-within,
+passwordentry > entry:focus-within,
+spinbutton:focus-within {
+    border-color: #2E9FF0;
+}
+
+entry.invalid {
+    border-color: #FF6A5C;
+}
+
+spinbutton > text {
+    background: transparent;
+    color: #E8EDF2;
+}
+
+spinbutton > button {
+    background-color: transparent;
+    border: none;
+    padding: 2px 6px;
+    min-height: 16px;
+    color: #93A2B1;
+}
+
+spinbutton > button:hover {
+    color: #E8EDF2;
+    background-color: rgba(255, 255, 255, 0.06);
+}
+
+/* --- QGroupBox с заголовком на верхней рамке --- */
+.group-frame {
+    border: 1px solid #2A333D;
+    border-radius: 8px;
+    margin-top: 10px;
+    padding: 16px 12px 10px 12px;
+    background-color: transparent;
+}
+
+.group-title {
+    background-color: #14191F;
+    color: #2E9FF0;
+    font-weight: 600;
+    padding: 0 5px;
+    margin-left: 10px;
+}
+
+/* --- Радиокнопки и чекбоксы (Патч 71 / 74) --- */
+checkbutton {
+    padding: 3px 2px;
+    color: #E8EDF2;
+    outline: none;
+}
+
+checkbutton > radio {
+    min-width: 14px;
+    min-height: 14px;
+    border: 2px solid #93A2B1;
+    border-radius: 999px;
+    background-image: none;
+    background-color: transparent;
+    margin-right: 8px;
+    box-shadow: none;
+    -gtk-icon-source: none;
+}
+
+checkbutton:hover > radio {
+    border-color: #57B4FF;
+}
+
+checkbutton:checked > radio {
+    border-color: #2E9FF0;
+    background-image: radial-gradient(circle, #2E9FF0 0%, #2E9FF0 46%, transparent 52%);
+}
+
+checkbutton:disabled > radio {
+    border-color: #2A333D;
+}
+
+checkbutton > check {
+    min-width: 14px;
+    min-height: 14px;
+    border: 2px solid #93A2B1;
+    border-radius: 4px;
+    background-image: none;
+    background-color: transparent;
+    margin-right: 8px;
+    box-shadow: none;
+    color: transparent;
+}
+
+checkbutton:hover > check {
+    border-color: #57B4FF;
+}
+
+checkbutton:checked > check {
+    border-color: #2E9FF0;
+    background-color: #2E9FF0;
+    color: #08121C;
+}
+
+checkbutton:disabled > check {
+    border-color: #2A333D;
+}
+
+checkbutton:checked:disabled > check {
+    background-color: #2A333D;
+    border-color: #2A333D;
+}
+
+/* --- Прогресс-бар --- */
+progressbar > trough {
+    background-color: #2A333D;
+    border: none;
+    border-radius: 5px;
+    min-height: 10px;
+}
+
+progressbar > trough > progress {
+    background-color: #2E9FF0;
+    border: none;
+    border-radius: 5px;
+    min-height: 10px;
+}
+
+/* --- Тонкий скроллбар без стрелок --- */
+scrollbar {
+    background: transparent;
+    border: none;
+}
+
+scrollbar slider {
+    background-color: rgba(147, 162, 177, 0.35);
+    border-radius: 4px;
+    min-width: 6px;
+    min-height: 28px;
+    margin: 2px;
+}
+
+scrollbar slider:hover {
+    background-color: #93A2B1;
+}
+
+/* --- Окно лога и таблица разделов --- */
+.log-frame {
+    background-color: #10151B;
+    border: 1px solid #2A333D;
+    border-radius: 6px;
+}
+
+textview,
+textview text {
+    background-color: #10151B;
+    color: #E8EDF2;
+    font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+    font-size: 13px;
+}
+
+.part-table-box {
+    background-color: #11161C;
+    border: 1px solid #2A333D;
+    border-radius: 6px;
+}
+
+.part-table-header {
+    background-color: #1C232B;
+    border-bottom: 1px solid #2A333D;
+    padding: 7px 10px;
+}
+
+.part-row {
+    background-color: transparent;
+    border: none;
+    border-bottom: 1px solid rgba(42, 51, 61, 0.55);
+    border-radius: 0;
+    padding: 6px 10px;
+}
+
+.part-row:hover {
+    background-color: rgba(46, 159, 240, 0.10);
+    color: #E8EDF2;
+}
+
+.part-row-selected,
+.part-row-selected:hover {
+    background-color: rgba(46, 159, 240, 0.22);
+    color: #E8EDF2;
+}
+
+/* --- Внутриоконные модальные диалоги (overlay.py) --- */
+.overlay-scrim {
+    background-color: rgba(0, 0, 0, 0.60);
+}
+
+.overlay-dialog {
+    background-color: #14191F;
+    border: 1px solid #2A333D;
+    border-radius: 8px;
+    padding: 20px 24px;
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.65);
+}
+
+.dialog-title {
+    font-size: 16px;
+    font-weight: 700;
+    color: #E8EDF2;
+}

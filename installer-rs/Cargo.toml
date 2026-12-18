@@ -1,0 +1,11 @@
+[package]
+name = "ouvert-installer"
+version = "0.2.0"
+edition = "2024"
+description = "GTK4/Rust installer for Ouvert Linux (full parity with Python installer)"
+
+[dependencies]
+gtk4 = { version = "0.9", features = ["v4_14"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

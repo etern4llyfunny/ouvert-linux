@@ -1,0 +1,717 @@
+mod config_gen;
+mod diskmap;
+mod i18n;
+mod logo;
+mod pages;
+mod pages_rest;
+mod partedit;
+mod partops;
+mod state;
+mod sys;
+mod widgets;
+
+use std::cell::{Cell, RefCell};
+use std::path::Path;
+use std::process::Command;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gtk4::gdk::{Display, Key};
+use gtk4::glib;
+use gtk4::prelude::*;
+use gtk4::{
+    Align, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, EventControllerKey,
+    GestureClick, Label, Orientation, Overlay, Stack, StackTransitionType,
+};
+
+use i18n::tr;
+use logo::{PowerLogo, Screensaver};
+use pages::Page;
+use state::{InstallState, Lang, PartMode, SharedState};
+use widgets::{attach_kb_focus, OverlayHost};
+
+const APP_ID: &str = "org.ouvertlinux.InstallerRs";
+
+fn main() -> glib::ExitCode {
+    let args: Vec<String> = std::env::args().collect();
+    let smoke = args.iter().any(|a| a == "--smoke-test");
+    let dump_dir = args
+        .windows(2)
+        .find(|w| w[0] == "--dump-screenshots")
+        .map(|w| w[1].clone());
+    let flags = if smoke || dump_dir.is_some() {
+        gtk4::gio::ApplicationFlags::NON_UNIQUE
+    } else {
+        gtk4::gio::ApplicationFlags::FLAGS_NONE
+    };
+    let app = Application::builder()
+        .application_id(APP_ID)
+        .flags(flags)
+        .build();
+    app.connect_activate(move |app| build_ui(app, smoke, dump_dir.clone()));
+    app.run_with_args::<&str>(&[])
+}
+
+fn load_css() {
+    let provider = CssProvider::new();
+    provider.load_from_string(include_str!("style.css"));
+    if let Some(display) = Display::default() {
+        // Приоритет выше USER (800), чтобы пользовательский ~/.config/gtk-4.0/gtk.css
+        // на хосте (Noctalia/Matugen и т.д.) не перекрашивал попапы и кнопки установщика.
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
+        );
+    }
+}
+
+fn validate_all(s: &InstallState) -> Option<String> {
+    if s.disk.is_none() {
+        return Some(tr(s.lang, "err_no_disk").into());
+    }
+    if let Some(err) = pages::validate_part(s) {
+        return Some(err);
+    }
+    pages_rest::validate_user(s)
+}
+
+fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
+    diskmap::release_stale_mnt();
+    load_css();
+
+    let state: SharedState = Rc::new(RefCell::new(InstallState::default()));
+    let current = Rc::new(Cell::new(0usize));
+    let kb_mode = Rc::new(Cell::new(false));
+    let force_close = Rc::new(Cell::new(false));
+
+    // Патч 62: безрамочное фиксированное окно 920×640 (в Hyprland сразу всплывает без чёрных полей,
+    // а под киоском cage панель ниже остаётся строго по центру по X и Y).
+    let window = ApplicationWindow::builder()
+        .application(app)
+        .default_width(920)
+        .default_height(640)
+        .decorated(false)
+        .resizable(false)
+        .build();
+    window.set_size_request(920, 640);
+    window.add_css_class("window-bg");
+
+    // Отслеживание Tab/Shift+Tab и кликов мыши на уровне всего окна (Патч 71)
+    {
+        let key_ctrl = EventControllerKey::new();
+        key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let km = kb_mode.clone();
+        key_ctrl.connect_key_pressed(move |_, kv, _, _| {
+            if matches!(kv, Key::Tab | Key::ISO_Left_Tab) {
+                km.set(true);
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(key_ctrl);
+
+        let click_ctrl = GestureClick::new();
+        click_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        click_ctrl.set_button(0);
+        let km2 = kb_mode.clone();
+        click_ctrl.connect_pressed(move |_, _, _, _| {
+            km2.set(false);
+        });
+        window.add_controller(click_ctrl);
+    }
+
+    // Внешний Overlay: центрированная панель 920×640 + внутриоконные диалоги + заставка
+    let root_overlay = Overlay::new();
+
+    let outer = GtkBox::new(Orientation::Vertical, 0);
+    outer.set_hexpand(true);
+    outer.set_vexpand(true);
+    outer.set_halign(Align::Center);
+    outer.set_valign(Align::Center);
+
+    let panel = GtkBox::new(Orientation::Vertical, 0);
+    panel.add_css_class("installer-panel");
+    panel.set_size_request(920, 640);
+    outer.append(&panel);
+
+    root_overlay.set_child(Some(&outer));
+
+    let overlay_host = OverlayHost::new(root_overlay.clone(), panel.clone(), kb_mode.clone());
+    let screensaver = Rc::new(Screensaver::new());
+    root_overlay.add_overlay(&screensaver.widget);
+
+    window.set_child(Some(&root_overlay));
+
+    // Отложенная ссылка на проверку запущенной установки
+    let is_installing_slot: Rc<RefCell<Option<Rc<dyn Fn() -> bool>>>> =
+        Rc::new(RefCell::new(None));
+    let is_installing: Rc<dyn Fn() -> bool> = {
+        let slot = is_installing_slot.clone();
+        Rc::new(move || slot.borrow().as_ref().is_some_and(|f| f()))
+    };
+
+    // --- Шапка (64px, логотип Орбита без рамок, заголовок, Шаг X / 12) ---
+    let header = GtkBox::new(Orientation::Horizontal, 0);
+    header.add_css_class("header-bar");
+
+    let on_saver: Rc<dyn Fn()> = {
+        let saver = screensaver;
+        let st = state.clone();
+        let win = window.clone();
+        Rc::new(move || {
+            let (tz, lang) = {
+                let s = st.borrow();
+                (s.timezone.clone(), s.lang)
+            };
+            let prev = gtk4::prelude::RootExt::focus(&win);
+            saver.start(tz.as_deref(), lang, prev);
+        })
+    };
+
+    let make_power_cb = |cmd: &'static str| -> Rc<dyn Fn()> {
+        let is_inst = is_installing.clone();
+        let ov = overlay_host.clone();
+        let st = state.clone();
+        Rc::new(move || {
+            if is_inst() {
+                let lang = st.borrow().lang;
+                ov.confirm(
+                    "Ouvert Linux",
+                    tr(lang, "power_busy"),
+                    tr(lang, "power_anyway"),
+                    tr(lang, "pe_cancel"),
+                    true,
+                    move |yes| {
+                        if yes {
+                            let _ = Command::new("systemctl").arg(cmd).spawn();
+                        }
+                    },
+                );
+            } else {
+                let _ = Command::new("systemctl").arg(cmd).spawn();
+            }
+        })
+    };
+
+    let power_logo = Rc::new(PowerLogo::new(
+        on_saver,
+        make_power_cb("reboot"),
+        make_power_cb("poweroff"),
+        kb_mode.clone(),
+    ));
+    power_logo.widget.set_valign(Align::Center);
+
+    let header_title = Label::new(None);
+    header_title.add_css_class("header-title");
+    header_title.set_margin_start(10);
+    header_title.set_valign(Align::Center);
+
+    let h_spacer = GtkBox::new(Orientation::Horizontal, 0);
+    h_spacer.set_hexpand(true);
+
+    let step_label = Label::new(None);
+    step_label.add_css_class("step-label");
+    step_label.set_valign(Align::Center);
+
+    header.append(&power_logo.widget);
+    header.append(&header_title);
+    header.append(&h_spacer);
+    header.append(&step_label);
+
+    // --- Стек из 12 страниц ---
+    let stack = Stack::new();
+    stack.set_vexpand(true);
+    stack.set_transition_type(StackTransitionType::None);
+
+    // --- Нижняя навигация (поля 36, 12, 36, 20 как в wizard.py) ---
+    let nav = GtkBox::new(Orientation::Horizontal, 12);
+    nav.set_margin_start(36);
+    nav.set_margin_end(36);
+    nav.set_margin_top(12);
+    nav.set_margin_bottom(20);
+
+    let btn_back = Button::new();
+    attach_kb_focus(&btn_back, &kb_mode);
+    let nav_spacer = GtkBox::new(Orientation::Horizontal, 0);
+    nav_spacer.set_hexpand(true);
+    let btn_next = Button::new();
+    btn_next.add_css_class("primary-btn");
+    attach_kb_focus(&btn_next, &kb_mode);
+
+    nav.append(&btn_back);
+    nav.append(&nav_spacer);
+    nav.append(&btn_next);
+
+    panel.append(&header);
+    panel.append(&stack);
+    panel.append(&nav);
+
+    // Сборка всех 12 страниц
+    let retranslate_slot: Rc<RefCell<Option<Rc<dyn Fn(Lang)>>>> = Rc::new(RefCell::new(None));
+    let retranslate_cb = {
+        let slot = retranslate_slot.clone();
+        Rc::new(move |lang: Lang| {
+            if let Some(ref f) = *slot.borrow() {
+                f(lang);
+            }
+        })
+    };
+
+    let progress_handle = pages_rest::build_progress(state.clone(), &kb_mode);
+    *is_installing_slot.borrow_mut() = Some(progress_handle.is_running.clone());
+    let start_install_fn = progress_handle.start_install.clone();
+    let progress_log = progress_handle.log_view.clone();
+
+    let all_pages: Rc<Vec<Page>> = Rc::new(vec![
+        pages::build_welcome(state.clone(), &kb_mode, retranslate_cb),
+        pages::build_network(state.clone(), &kb_mode),
+        pages::build_region(state.clone(), &kb_mode),
+        pages::build_disk(state.clone(), &kb_mode),
+        pages::build_partitioning(state.clone(), &kb_mode, overlay_host.clone()),
+        pages_rest::build_user(state.clone()),
+        pages_rest::build_desktop(state.clone()),
+        pages_rest::build_gfx(state.clone()),
+        pages_rest::build_software(state.clone()),
+        pages_rest::build_advanced(state.clone(), &kb_mode),
+        pages_rest::build_summary(state.clone()),
+        progress_handle.page,
+    ]);
+
+    for (i, p) in all_pages.iter().enumerate() {
+        stack.add_named(&p.root, Some(&format!("p{i}")));
+    }
+    let total = all_pages.len();
+    let summary_idx = total - 2;
+    let progress_idx = total - 1;
+
+    let update_nav: Rc<dyn Fn()> = {
+        let state = state.clone();
+        let current = current.clone();
+        let btn_back = btn_back.clone();
+        let btn_next = btn_next.clone();
+        let step_label = step_label.clone();
+        Rc::new(move || {
+            let i = current.get();
+            let lang = state.borrow().lang;
+            btn_back.set_sensitive(i > 0);
+            btn_back.set_label(tr(lang, "back"));
+            btn_next.set_label(tr(lang, if i == summary_idx { "install" } else { "next" }));
+            step_label.set_text(&format!("{} {} / {}", tr(lang, "step"), i + 1, total));
+        })
+    };
+
+    let retranslate_all: Rc<dyn Fn(Lang)> = {
+        let window = window.clone();
+        let header_title = header_title.clone();
+        let power_logo = power_logo.clone();
+        let all_pages = all_pages.clone();
+        let update_nav = update_nav.clone();
+        Rc::new(move |lang: Lang| {
+            window.set_title(Some(tr(lang, "app_title")));
+            header_title.set_text(tr(lang, "app_title"));
+            power_logo.retranslate(lang);
+            for p in all_pages.iter() {
+                (p.retranslate)(lang);
+            }
+            update_nav();
+        })
+    };
+    *retranslate_slot.borrow_mut() = Some(retranslate_all.clone());
+
+    // Запуск установки со страницы «Сводка» (Патч 78: подтверждение стирания/форматирования)
+    let launch_install: Rc<dyn Fn()> = {
+        let state = state.clone();
+        let overlay_host = overlay_host.clone();
+        let current = current.clone();
+        let stack = stack.clone();
+        let btn_back = btn_back.clone();
+        let btn_next = btn_next.clone();
+        let nav = nav.clone();
+        let update_nav = update_nav.clone();
+        Rc::new(move || {
+            let lang = state.borrow().lang;
+            if let Some(err) = validate_all(&state.borrow()) {
+                overlay_host.say("Ouvert Linux", &err, tr(lang, "ok"));
+                return;
+            }
+            let (cfg_path, creds_path) = match config_gen::write_configs(&state.borrow()) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    overlay_host.say("Ouvert Linux", &e, tr(lang, "ok"));
+                    return;
+                }
+            };
+            if !Path::new("/run/archiso").exists() {
+                overlay_host.say("Ouvert Linux", tr(lang, "not_live"), tr(lang, "ok"));
+                return;
+            }
+
+            let confirm_prompt: Option<(String, &'static str)> = {
+                let s = state.borrow();
+                if s.part_mode == PartMode::Manual {
+                    let fmt_paths: Vec<String> = s
+                        .manual_parts
+                        .iter()
+                        .filter(|p| p.mountpoint.is_some() && p.format)
+                        .map(|p| p.path.clone())
+                        .collect();
+                    if fmt_paths.is_empty() {
+                        None
+                    } else {
+                        let joined = fmt_paths.join(", ");
+                        let txt = match lang {
+                            Lang::Ru => format!(
+                                "Будут отформатированы: {joined}. Данные на этих разделах пропадут без возможности восстановления. Продолжить?"
+                            ),
+                            Lang::En => format!(
+                                "These partitions will be formatted: {joined}. Their data will be lost for good. Continue?"
+                            ),
+                        };
+                        Some((txt, "fmt_yes"))
+                    }
+                } else {
+                    let target = s
+                        .disk_desc
+                        .clone()
+                        .or_else(|| s.disk.clone())
+                        .unwrap_or_default();
+                    let txt = match lang {
+                        Lang::Ru => format!(
+                            "Всё содержимое диска {target} будет стёрто без возможности восстановления. Продолжить?"
+                        ),
+                        Lang::En => format!(
+                            "Everything on {target} will be erased and cannot be recovered. Continue?"
+                        ),
+                    };
+                    Some((txt, "wipe_yes"))
+                }
+            };
+
+            let proceed = {
+                let current = current.clone();
+                let stack = stack.clone();
+                let progress_log = progress_log.clone();
+                let btn_back = btn_back.clone();
+                let btn_next = btn_next.clone();
+                let nav = nav.clone();
+                let update_nav = update_nav.clone();
+                let start_install_fn = start_install_fn.clone();
+                move || {
+                    current.set(progress_idx);
+                    stack.set_visible_child_name(&format!("p{progress_idx}"));
+                    progress_log.grab_focus();
+                    btn_back.set_visible(false);
+                    btn_next.set_visible(false);
+                    nav.set_visible(false);
+                    update_nav();
+                    start_install_fn(cfg_path, creds_path);
+                }
+            };
+
+            match confirm_prompt {
+                None => proceed(),
+                Some((ask_txt, yes_key)) => {
+                    overlay_host.confirm(
+                        "Ouvert Linux",
+                        &ask_txt,
+                        tr(lang, yes_key),
+                        tr(lang, "pe_cancel"),
+                        true,
+                        move |yes| {
+                            if yes {
+                                proceed();
+                            }
+                        },
+                    );
+                }
+            }
+        })
+    };
+
+    let go: Rc<dyn Fn(isize)> = {
+        let state = state.clone();
+        let current = current.clone();
+        let stack = stack.clone();
+        let all_pages = all_pages.clone();
+        let overlay_host = overlay_host.clone();
+        let update_nav = update_nav.clone();
+        let launch_install = launch_install;
+        Rc::new(move |delta: isize| {
+            let i = current.get();
+            if i == progress_idx {
+                return;
+            }
+            if delta > 0 {
+                let err = {
+                    let s = state.borrow();
+                    (all_pages[i].validate)(&s)
+                };
+                if let Some(msg) = err {
+                    let lang = state.borrow().lang;
+                    overlay_host.say("Ouvert Linux", &msg, tr(lang, "ok"));
+                    return;
+                }
+                if i == summary_idx {
+                    launch_install();
+                    return;
+                }
+            }
+            let next = (i as isize + delta).clamp(0, (total - 1) as isize) as usize;
+            current.set(next);
+            stack.set_visible_child_name(&format!("p{next}"));
+            (all_pages[next].on_enter)();
+            update_nav();
+        })
+    };
+
+    {
+        let gb = go.clone();
+        btn_back.connect_clicked(move |_| gb(-1));
+    }
+    {
+        let gn = go;
+        btn_next.connect_clicked(move |_| gn(1));
+    }
+
+    // Патч 62: перехват Alt+F4 / запроса на закрытие окна
+    {
+        let st = state;
+        let ov = overlay_host;
+        let cur = current.clone();
+        let fc = force_close.clone();
+        window.connect_close_request(move |win| {
+            if fc.get() {
+                return glib::Propagation::Proceed;
+            }
+            if is_installing() {
+                let lang = st.borrow().lang;
+                ov.say("Ouvert Linux", tr(lang, "close_busy"), tr(lang, "ok"));
+                return glib::Propagation::Stop;
+            }
+            if cur.get() == progress_idx {
+                return glib::Propagation::Proceed;
+            }
+            let lang = st.borrow().lang;
+            let fc2 = fc.clone();
+            let win2 = win.clone();
+            ov.confirm(
+                "Ouvert Linux",
+                tr(lang, "close_ask"),
+                tr(lang, "close_yes"),
+                tr(lang, "pe_cancel"),
+                false,
+                move |yes| {
+                    if yes {
+                        fc2.set(true);
+                        win2.close();
+                    }
+                },
+            );
+            glib::Propagation::Stop
+        });
+    }
+
+    retranslate_all(Lang::Ru);
+    window.present();
+    // Патч 73.4: начальный фокус на «Далее», чтобы Enter на 1-м шаге не открывал меню логотипа
+    btn_next.grab_focus();
+
+    if let Some(dir) = dump_dir {
+        let _ = std::fs::create_dir_all(&dir);
+        let win_c = window.clone();
+        let stack_c = stack.clone();
+        let pages_c = all_pages.clone();
+        let cur_c = current.clone();
+        let upd_c = update_nav.clone();
+        let fc = force_close.clone();
+        let app_c = app.clone();
+        let step = Rc::new(Cell::new(0usize));
+        glib::timeout_add_local(Duration::from_millis(80), move || {
+            let s = step.get();
+            if s > 0 && s <= pages_c.len() {
+                save_widget_png(&win_c, &format!("{dir}/page_{:02}.png", s - 1));
+            }
+            if s < pages_c.len() {
+                cur_c.set(s);
+                stack_c.set_visible_child_name(&format!("p{s}"));
+                if s == 3 || s == 4 || s == 10 {
+                    (pages_c[s].on_enter)();
+                }
+                upd_c();
+                step.set(s + 1);
+                glib::ControlFlow::Continue
+            } else if s == pages_c.len() {
+                // Проверяем выпадашку ФС на шаге 5 (Разметка)
+                cur_c.set(4);
+                stack_c.set_visible_child_name("p4");
+                upd_c();
+                if let Some(cb) = find_first_combo_btn(pages_c[4].root.upcast_ref()) {
+                    cb.emit_clicked();
+                }
+                step.set(s + 1);
+                glib::ControlFlow::Continue
+            } else if s == pages_c.len() + 1 {
+                if let Some(cb) = find_first_combo_btn(pages_c[4].root.upcast_ref()) {
+                    if let Some(pop) = find_first_popover(cb.upcast_ref()) {
+                        eprintln!(
+                            "fs_combo width={} -> popover visible={} size={}x{}",
+                            cb.width(),
+                            pop.is_visible(),
+                            pop.width(),
+                            pop.height()
+                        );
+                        save_widget_png(&pop, &format!("{dir}/fs_popup.png"));
+                        pop.popdown();
+                    }
+                }
+                // Проверяем выпадашку языка на шаге 1 (Welcome)
+                cur_c.set(0);
+                stack_c.set_visible_child_name("p0");
+                upd_c();
+                if let Some(cb) = find_first_combo_btn(pages_c[0].root.upcast_ref()) {
+                    cb.emit_clicked();
+                }
+                step.set(s + 1);
+                glib::ControlFlow::Continue
+            } else {
+                if let Some(cb) = find_first_combo_btn(pages_c[0].root.upcast_ref()) {
+                    if let Some(pop) = find_first_popover(cb.upcast_ref()) {
+                        eprintln!(
+                            "lang_combo width={} -> popover visible={} size={}x{}",
+                            cb.width(),
+                            pop.is_visible(),
+                            pop.width(),
+                            pop.height()
+                        );
+                        save_widget_png(&pop, &format!("{dir}/lang_popup.png"));
+                        pop.popdown();
+                    }
+                }
+                fc.set(true);
+                app_c.quit();
+                glib::ControlFlow::Break
+            }
+        });
+    } else if smoke {
+        let fc = force_close;
+        let app_c = app.clone();
+        glib::timeout_add_local_once(Duration::from_millis(300), move || {
+            fc.set(true);
+            app_c.quit();
+        });
+    }
+}
+
+fn save_widget_png(widget: &impl IsA<gtk4::Widget>, path: &str) {
+    let w_ref = widget.as_ref();
+    let paintable = gtk4::WidgetPaintable::new(Some(w_ref));
+    let w = w_ref.width().max(1);
+    let h = w_ref.height().max(1);
+    let snap = gtk4::Snapshot::new();
+    paintable.snapshot(&snap, w as f64, h as f64);
+    if let Some(node) = snap.to_node() {
+        if let Some(native) = w_ref.native() {
+            if let Some(renderer) = native.renderer() {
+                let tex = renderer.render_texture(&node, None);
+                let _ = tex.save_to_png(path);
+            }
+        }
+    }
+}
+
+fn find_first_combo_btn(root: &gtk4::Widget) -> Option<Button> {
+    if root.has_css_class("combo-btn") {
+        if let Ok(b) = root.clone().downcast::<Button>() {
+            return Some(b);
+        }
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find_first_combo_btn(&c) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+fn find_first_popover(root: &gtk4::Widget) -> Option<gtk4::Popover> {
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        if let Ok(p) = c.clone().downcast::<gtk4::Popover>() {
+            return Some(p);
+        }
+        if let Some(found) = find_first_popover(&c) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_timezone_is_empty() {
+        let s = InstallState::default();
+        assert!(s.timezone.is_none());
+    }
+
+    #[test]
+    fn kde_plasma_removed_from_desktops() {
+        assert!(!state::DESKTOP_ENVIRONMENTS
+            .iter()
+            .any(|(disp, prof, _)| *disp == "KDE Plasma" || *prof == "KDE Plasma"));
+    }
+
+    #[test]
+    fn size_parser_supports_cyrillic_and_latin() {
+        assert_eq!(partops::parse_size("512M"), Some(512 * 1024 * 1024));
+        assert_eq!(partops::parse_size("40G"), Some(40 * 1024 * 1024 * 1024));
+        assert_eq!(partops::parse_size("1,5 ГиБ"), Some((1.5 * 1024_f64.powi(3)) as u64));
+        assert_eq!(partops::parse_size("2048"), Some(2048 * 1024 * 1024));
+    }
+
+    #[test]
+    fn parted_parser_and_protection_rules() {
+        let sample = "\
+BYT;
+/dev/nvme0n1:512110190592B:nvme:512:512:gpt:Samsung SSD:;
+1:17408B:1048575B:1031168B:free:;
+1:1048576B:105906175B:104857600B:fat32:EFI system partition:boot, esp;
+2:105906176B:122683391B:16777216B::Microsoft reserved partition:msftres;
+3:122683392B:300000000000B:299877316608B:ntfs:Basic data partition:msftdata;
+4:300000000001B:512110173695B:212110173695B:free:;
+";
+        let m = diskmap::parse_parted(sample);
+        assert_eq!(m.disk.as_ref().unwrap().table, "gpt");
+        let vis = diskmap::visible_items(&m);
+        // Первый зазор 1 МиБ (< 2 МиБ) отсекается, остаётся 3 раздела + большой free блок
+        assert_eq!(vis.len(), 4);
+        assert_eq!(vis[0].path.as_deref(), Some("/dev/nvme0n1p1"));
+
+        let ctx = diskmap::build_context(&m, |dev| Some(dev == "/dev/nvme0n1p1"));
+        assert!(!diskmap::can_format(&vis[0], &ctx).0); // Загрузчик Windows
+        assert!(!diskmap::can_format(&vis[1], &ctx).0); // MSR
+        assert!(diskmap::can_format(&vis[2], &ctx).0); // NTFS данные можно форматировать с подтверждением
+    }
+
+    #[test]
+    fn config_gen_produces_valid_archinstall_4_4_json() {
+        let mut s = InstallState::default();
+        s.disk = Some("/dev/vda".into());
+        s.disk_size = 64 * 1024 * 1024 * 1024;
+        s.timezone = Some("Europe/Berlin".into());
+        s.username = "tester".into();
+        s.password = "secret".into();
+        let cfg = config_gen::build_config(&s);
+        assert_eq!(cfg["version"], "4.4");
+        assert_eq!(cfg["timezone"], "Europe/Berlin");
+        assert_eq!(cfg["bootloader_config"]["removable"], true);
+        let cmds = cfg["custom_commands"].as_array().unwrap();
+        assert!(cmds.iter().any(|c| c.as_str().unwrap().contains("XKBLAYOUT=us,ru")));
+        assert!(cmds.iter().any(|c| c.as_str().unwrap().contains("KEYMAP=us")));
+    }
+}
