@@ -6,6 +6,7 @@ mod pages;
 mod pages_rest;
 mod partedit;
 mod partops;
+mod postcheck;
 mod state;
 mod sys;
 mod widgets;
@@ -70,6 +71,9 @@ fn validate_all(s: &InstallState) -> Option<String> {
     if s.disk.is_none() {
         return Some(tr(s.lang, "err_no_disk").into());
     }
+    if s.profiles.is_empty() {
+        return Some(tr(s.lang, "err_no_desktop").into());
+    }
     if let Some(err) = pages::validate_part(s) {
         return Some(err);
     }
@@ -85,14 +89,13 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
     let kb_mode = Rc::new(Cell::new(false));
     let force_close = Rc::new(Cell::new(false));
 
-    // Патч 62: безрамочное фиксированное окно 920×640 (в Hyprland сразу всплывает без чёрных полей,
-    // а под киоском cage панель ниже остаётся строго по центру по X и Y).
+    // Патч 62: безрамочное окно 920×640; без resizable(false) под киоском cage оно
+    // разворачивается на весь экран с фоном .window-bg, а panel остаётся строго по центру.
     let window = ApplicationWindow::builder()
         .application(app)
         .default_width(920)
         .default_height(640)
         .decorated(false)
-        .resizable(false)
         .build();
     window.set_size_request(920, 640);
     window.add_css_class("window-bg");
@@ -713,5 +716,33 @@ BYT;
         let cmds = cfg["custom_commands"].as_array().unwrap();
         assert!(cmds.iter().any(|c| c.as_str().unwrap().contains("XKBLAYOUT=us,ru")));
         assert!(cmds.iter().any(|c| c.as_str().unwrap().contains("KEYMAP=us")));
+        assert!(cmds.iter().any(|c| c.as_str().unwrap().contains("pacman -Sy --config")));
+        assert!(!cmds.iter().any(|c| c.as_str().unwrap().contains("pacman -Sy || true")));
+    }
+
+    #[test]
+    fn nvidia_packages_and_detection() {
+        let mut s = InstallState::default();
+        s.gfx = config_gen::NVIDIA_OPEN_GFX.into();
+        let pkgs = config_gen::build_packages(&s);
+        assert!(pkgs.contains(&"cachyos-rate-mirrors".to_string()));
+        assert!(pkgs.contains(&"nvidia-utils".to_string()));
+        assert!(pkgs.contains(&"lib32-nvidia-utils".to_string()));
+
+        s.repos.clear();
+        let pkgs_noml = config_gen::build_packages(&s);
+        assert!(pkgs_noml.contains(&"nvidia-utils".to_string()));
+        assert!(!pkgs_noml.contains(&"lib32-nvidia-utils".to_string()));
+
+        let base = std::env::temp_dir().join(format!("ouvert-pci-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dev = base.join("0000:01:00.0");
+        std::fs::create_dir_all(&dev).unwrap();
+        std::fs::write(dev.join("vendor"), "0x10de\n").unwrap();
+        std::fs::write(dev.join("class"), "0x030000\n").unwrap();
+        assert!(sys::has_nvidia_gpu_in(&base));
+        std::fs::write(dev.join("vendor"), "0x1002\n").unwrap();
+        assert!(!sys::has_nvidia_gpu_in(&base));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

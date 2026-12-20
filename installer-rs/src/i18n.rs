@@ -36,6 +36,10 @@ pub fn tr<'a>(lang: Lang, key: &'a str) -> &'a str {
         "net_check" => ("Проверить", "Check"),
         "net_checking" => ("Проверка соединения…", "Checking connection…"),
         "net_ok_msg" => ("Интернет есть, можно продолжать.", "Internet is up, you can continue."),
+        "net_ok_via_other" => (
+            "Wi-Fi адаптеров не найдено, но интернет есть (другое подключение). Можно продолжать.",
+            "No Wi-Fi adapters found, but internet is up (another connection). You can continue.",
+        ),
         "net_fail" => (
             "Нет соединения. Проверьте кабель или подключитесь к Wi-Fi.",
             "No connection. Check the cable or connect to Wi-Fi.",
@@ -212,6 +216,10 @@ pub fn tr<'a>(lang: Lang, key: &'a str) -> &'a str {
             "Не уверены — оставьте «Все открытые драйверы».\nNvidia GTX 16xx / RTX — выберите «открытый модуль ядра».\nДля виртуальной машины подойдут «Все открытые драйверы» или «VirtualBox».",
             "Not sure — keep “All open-source”.\nNvidia GTX 16xx / RTX — pick “open kernel module”.\nIn a VM, “All open-source” or “VirtualBox” both work.",
         ),
+        "gfx_nvidia_detected" => (
+            "⚠ Обнаружена видеокарта NVIDIA. Для GTX 16xx / RTX (Turing и новее) выберите «Nvidia (открытый модуль ядра, Turing и новее)». Для более старых карт — «nouveau».",
+            "⚠ NVIDIA GPU detected. For GTX 16xx / RTX (Turing+), select “Nvidia (open kernel module for newer GPUs, Turing+)”. For older cards, choose “nouveau”.",
+        ),
         "All open-source" => ("Все открытые драйверы", "All open-source"),
         "AMD / ATI (open-source)" => ("AMD / ATI (открытый)", "AMD / ATI (open-source)"),
         "Intel (open-source)" => ("Intel (открытый)", "Intel (open-source)"),
@@ -277,6 +285,10 @@ pub fn tr<'a>(lang: Lang, key: &'a str) -> &'a str {
         "not_set" => ("не задано", "not set"),
 
         "err_no_disk" => ("Выберите диск для установки.", "Select a disk to install to."),
+        "err_no_desktop" => (
+            "Выберите хотя бы одно рабочее окружение или оконный менеджер.",
+            "Select at least one desktop environment or window manager.",
+        ),
         "err_user" => ("Заполните имя пользователя и пароль.", "Fill in username and password."),
         "err_pass" => ("Пароли не совпадают.", "Passwords do not match."),
         "err_root_pass" => ("Пароли root не совпадают.", "Root passwords do not match."),
@@ -331,6 +343,10 @@ pub fn tr<'a>(lang: Lang, key: &'a str) -> &'a str {
             "Установка не удалась. Частая причина — пропал интернет.\nПерезагрузите компьютер и запустите установку заново. Лог: /tmp/ouvert/install.log",
             "Installation failed. A common cause is a lost internet connection.\nReboot and start the installation again. Log: /tmp/ouvert/install.log",
         ),
+        "progress_fail_verify" => (
+            "Установка не прошла итоговую проверку. Не перезагружайтесь вслепую — проверьте лог: /var/log/ouvert-install.log",
+            "Installation failed post-install verification. Check the log before rebooting: /var/log/ouvert-install.log",
+        ),
         "reboot" => ("Перезагрузить", "Reboot"),
         "power_tip" => (
             "Питание: перезагрузить или выключить",
@@ -347,6 +363,8 @@ pub fn tr<'a>(lang: Lang, key: &'a str) -> &'a str {
         "saver" => ("Заставка", "Screensaver"),
 
         "stage_prepare" => ("Подготовка…", "Preparing…"),
+        "stage_mirrors" => ("Подбор свежих зеркал…", "Ranking fresh mirrors…"),
+        "stage_verify" => ("Проверка ядра и драйверов…", "Verifying kernel and drivers…"),
         "stage_db" => ("Обновление базы пакетов…", "Refreshing package database…"),
         "stage_disk" => ("Разметка диска…", "Partitioning the disk…"),
         "stage_fstab" => ("Запись fstab…", "Writing fstab…"),

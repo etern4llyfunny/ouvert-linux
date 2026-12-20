@@ -45,6 +45,32 @@ pub fn is_uefi() -> bool {
     Path::new("/sys/firmware/efi").exists()
 }
 
+pub fn has_nvidia_gpu_in(pci_devices_dir: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(pci_devices_dir) else {
+        return false;
+    };
+    for entry in rd.flatten() {
+        let dir = entry.path();
+        let Ok(vendor) = fs::read_to_string(dir.join("vendor")) else {
+            continue;
+        };
+        if !vendor.trim().eq_ignore_ascii_case("0x10de") {
+            continue;
+        }
+        let Ok(class) = fs::read_to_string(dir.join("class")) else {
+            continue;
+        };
+        if class.trim().to_ascii_lowercase().starts_with("0x03") {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn has_nvidia_gpu() -> bool {
+    has_nvidia_gpu_in(Path::new("/sys/bus/pci/devices"))
+}
+
 pub fn has_iwctl() -> bool {
     Command::new("sh")
         .args(["-c", "command -v iwctl >/dev/null 2>&1"])

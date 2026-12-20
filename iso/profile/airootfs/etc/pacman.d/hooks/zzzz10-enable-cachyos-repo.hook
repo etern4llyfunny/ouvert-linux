@@ -7,4 +7,7 @@ Target = cachyos-mirrorlist
 [Action]
 Description = Enabling the CachyOS repository in the live system...
 When = PostTransaction
-Exec = /bin/sh -ec "grep -qxF '[cachyos]' /etc/pacman.conf || printf '\n[cachyos]\nInclude = /etc/pacman.d/cachyos-mirrorlist\n' >> /etc/pacman.conf"
+Depends = sh
+Depends = grep
+Depends = sed
+Exec = /bin/sh -ec "grep -qxF '[cachyos]' /etc/pacman.conf && exit 0; if grep -qxF '[core]' /etc/pacman.conf; then sed -i '/^\[core\]$/i [cachyos]\nInclude = /etc/pacman.d/cachyos-mirrorlist\n' /etc/pacman.conf; else printf '\n[cachyos]\nInclude = /etc/pacman.d/cachyos-mirrorlist\n' >> /etc/pacman.conf; fi"

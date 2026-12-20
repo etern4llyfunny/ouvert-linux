@@ -200,6 +200,8 @@ pub fn build_network(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> Page {
         let state = state.clone();
         let busy = busy.clone();
         let set_status = set_status.clone();
+        let rb_wifi_r = rb_wifi.clone();
+        let dev_combo_r = dev_combo.clone();
         Rc::new(move || {
             if busy.get() {
                 return;
@@ -226,15 +228,22 @@ pub fn build_network(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> Page {
             let state_c = state.clone();
             let busy_c = busy.clone();
             let set_status_c = set_status.clone();
+            let rb_wifi_c = rb_wifi_r.clone();
+            let dev_combo_c = dev_combo_r.clone();
             glib::timeout_add_local(Duration::from_millis(60), move || match rx.try_recv() {
                 Ok(ok) => {
                     busy_c.set(false);
                     state_c.borrow_mut().net_ok = ok;
                     let lang = state_c.borrow().lang;
-                    set_status_c(
-                        tr(lang, if ok { "net_ok_msg" } else { "net_fail" }),
-                        Some(ok),
-                    );
+                    let no_wifi_iface = rb_wifi_c.is_active() && dev_combo_c.selected_data().is_none();
+                    let key = if no_wifi_iface {
+                        if ok { "net_ok_via_other" } else { "net_no_iface" }
+                    } else if ok {
+                        "net_ok_msg"
+                    } else {
+                        "net_fail"
+                    };
+                    set_status_c(tr(lang, key), Some(ok));
                     glib::ControlFlow::Break
                 }
                 Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
@@ -250,6 +259,7 @@ pub fn build_network(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> Page {
         let dev_combo = dev_combo.clone();
         let state = state.clone();
         let set_status = set_status.clone();
+        let rb_wifi_f = rb_wifi.clone();
         Rc::new(move || {
             let (tx, rx) = mpsc::channel();
             thread::spawn(move || {
@@ -258,8 +268,12 @@ pub fn build_network(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> Page {
             let dc = dev_combo.clone();
             let st = state.clone();
             let ss = set_status.clone();
+            let rb_wifi_c = rb_wifi_f.clone();
             glib::timeout_add_local(Duration::from_millis(50), move || match rx.try_recv() {
                 Ok(devs) => {
+                    if !rb_wifi_c.is_active() {
+                        return glib::ControlFlow::Break;
+                    }
                     if devs.is_empty() {
                         dc.set_items(Vec::new());
                         let l = st.borrow().lang;

@@ -64,9 +64,7 @@ pub struct InstallState {
     pub root_password: String,
     pub root_password2: String,
     pub hostname: String,
-    pub profile: String,
-    pub profile_name: String,
-    pub greeter: String,
+    pub profiles: Vec<String>,
     pub disk: Option<String>,
     pub disk_desc: Option<String>,
     pub disk_size: u64,
@@ -109,9 +107,7 @@ impl Default for InstallState {
             root_password: String::new(),
             root_password2: String::new(),
             hostname: "ouvert".into(),
-            profile: "Cinnamon".into(),
-            profile_name: "Cinnamon".into(),
-            greeter: "lightdm-gtk-greeter".into(),
+            profiles: vec!["Plume".into()],
             disk: None,
             disk_desc: None,
             disk_size: 0,
@@ -145,15 +141,60 @@ impl Default for InstallState {
     }
 }
 
+impl InstallState {
+    pub fn has_plume(&self) -> bool {
+        self.profiles.iter().any(|p| p == "Plume")
+    }
+
+    pub fn profile_names(&self) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        for &(disp, prof, _) in DESKTOP_ENVIRONMENTS.iter().chain(WINDOW_MANAGERS.iter()) {
+            if self.profiles.iter().any(|p| p == prof) {
+                names.push(disp);
+            }
+        }
+        names
+    }
+
+    pub fn selected_greeter(&self) -> &'static str {
+        for p in &self.profiles {
+            if let Some(&(_, _, g)) = DESKTOP_ENVIRONMENTS
+                .iter()
+                .chain(WINDOW_MANAGERS.iter())
+                .find(|&&(_, prof, _)| prof == p)
+            {
+                return g;
+            }
+        }
+        "lightdm-gtk-greeter"
+    }
+
+    pub fn archinstall_profiles(&self) -> Vec<&str> {
+        self.profiles
+            .iter()
+            .map(String::as_str)
+            .filter(|p| *p != "Plume")
+            .collect()
+    }
+
+    pub fn effective_editor(&self) -> &str {
+        if self.has_plume() {
+            ""
+        } else {
+            &self.editor
+        }
+    }
+}
+
 pub type SharedState = Rc<RefCell<InstallState>>;
 
-/// (отображаемое имя, имя профиля archinstall 4.4, greeter)
+/// (отображаемое имя, имя профиля archinstall 4.4 или "Plume", greeter)
 pub const DESKTOP_ENVIRONMENTS: &[(&str, &str, &str)] = &[
+    ("Plume", "Plume", "lightdm-gtk-greeter"),
     ("Cinnamon", "Cinnamon", "lightdm-gtk-greeter"),
     ("GNOME", "GNOME", "gdm"),
     ("XFCE", "Xfce4", "lightdm-gtk-greeter"),
     ("COSMIC", "Cosmic", "cosmic-greeter"),
-    // TODO: оставить место под Plume
     ("MATE", "Mate", "lightdm-gtk-greeter"),
     ("Budgie", "Budgie", "lightdm-slick-greeter"),
     ("LXQt", "Lxqt", "sddm"),

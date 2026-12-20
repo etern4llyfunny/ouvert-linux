@@ -397,9 +397,17 @@ scrollbar {
 scrollbar slider {
     background-color: rgba(147, 162, 177, 0.35);
     border-radius: 4px;
+    margin: 2px;
+}
+
+scrollbar.vertical slider {
     min-width: 6px;
     min-height: 28px;
-    margin: 2px;
+}
+
+scrollbar.horizontal slider {
+    min-width: 28px;
+    min-height: 6px;
 }
 
 scrollbar slider:hover {

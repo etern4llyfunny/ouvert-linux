@@ -530,7 +530,18 @@ def build_custom_commands(state: dict) -> list[str]:
         f"rm -f /var/lib/pacman/sync/{REPO_NAME}.db /var/lib/pacman/sync/{REPO_NAME}.db.sig"
         f" /var/lib/pacman/sync/{REPO_NAME}.files /var/lib/pacman/sync/{REPO_NAME}.files.sig\n"
         f"pacman-key --populate {REPO_NAME} || true\n"
-        "timeout -k 10s 300s pacman -Sy || true\n"
+        "pacman-key --populate cachyos || true\n"
+        "tmp_conf=$(mktemp)\n"
+        "trap 'rm -f \"$tmp_conf\"' EXIT\n"
+        "cat > \"$tmp_conf\" <<'OUVPACEOF'\n"
+        "[options]\n"
+        "Architecture = auto\n"
+        "SigLevel = Required DatabaseOptional\n\n"
+        f"[{REPO_NAME}]\n"
+        "SigLevel = Required\n"
+        f"Server = {ONLINE_REPO_URL}\n"
+        "OUVPACEOF\n"
+        "timeout -k 10s 120s pacman -Sy --config \"$tmp_conf\" || true\n"
     )
 
     # Flathub. Без || true падение (нет сети) уронило бы всю установку:
@@ -1025,6 +1036,7 @@ CUSTOM_REPOS = [
 PACKAGES = [
     "cachyos-keyring",
     "cachyos-mirrorlist",
+    "cachyos-rate-mirrors",
     # наш репозиторий
     "paru",
     "ouvert-branding",  # этап 3: обои, лого, конфиг fastfetch
@@ -1068,6 +1080,9 @@ EDITORS = [
 ]
 
 
+NVIDIA_OPEN_GFX = "Nvidia (open kernel module for newer GPUs, Turing+)"
+
+
 def build_packages(state: dict) -> list[str]:
     pkgs = list(PACKAGES)
     browser = state.get("browser", "waterfox-bin")
@@ -1078,7 +1093,12 @@ def build_packages(state: dict) -> list[str]:
     editor = state.get("editor", "kate")
     if editor:
         pkgs.append(editor)
-    if "multilib" in (state.get("repos") or []):
+    repos = state.get("repos") or []
+    if state.get("gfx") == NVIDIA_OPEN_GFX:
+        pkgs.append("nvidia-utils")
+        if "multilib" in repos:
+            pkgs.append("lib32-nvidia-utils")
+    if "multilib" in repos:
         pkgs += PACKAGES_MULTILIB
     return pkgs
 

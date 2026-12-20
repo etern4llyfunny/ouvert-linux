@@ -12,6 +12,7 @@ btrfs-progs
 cage
 cachyos-keyring
 cachyos-mirrorlist
+cachyos-rate-mirrors
 clonezilla
 cloud-init
 cryptsetup

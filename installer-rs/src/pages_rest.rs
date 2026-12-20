@@ -18,6 +18,7 @@ use gtk4::{
 
 use crate::i18n::tr;
 use crate::pages::{form_label, page_shell, Page};
+use crate::postcheck;
 use crate::state::{
     InstallState, Lang, SharedState, BROWSERS, DESKTOP_ENVIRONMENTS, EDITORS, GFX_DRIVERS,
     KERNEL_CHOICES, WINDOW_MANAGERS,
@@ -169,31 +170,27 @@ pub fn build_desktop(state: SharedState) -> Page {
     let wm_box = TitledGroupBox::new();
     wm_box.widget.set_hexpand(true);
 
-    let mut head: Option<CheckButton> = None;
     for (gbox, items) in [
         (&de_box.body, DESKTOP_ENVIRONMENTS),
         (&wm_box.body, WINDOW_MANAGERS),
     ] {
-        for &(disp, prof, greeter) in items {
-            let rb = CheckButton::with_label(disp);
-            if let Some(ref g) = head {
-                rb.set_group(Some(g));
-            } else {
-                head = Some(rb.clone());
-            }
-            if prof == state.borrow().profile {
-                rb.set_active(true);
+        for &(disp, prof, _) in items {
+            let cb = CheckButton::with_label(disp);
+            if state.borrow().profiles.iter().any(|p| p == prof) {
+                cb.set_active(true);
             }
             let st = state.clone();
-            rb.connect_toggled(move |b| {
+            cb.connect_toggled(move |b| {
+                let mut s = st.borrow_mut();
                 if b.is_active() {
-                    let mut s = st.borrow_mut();
-                    s.profile = prof.into();
-                    s.profile_name = disp.into();
-                    s.greeter = greeter.into();
+                    if !s.profiles.iter().any(|p| p == prof) {
+                        s.profiles.push(prof.into());
+                    }
+                } else {
+                    s.profiles.retain(|p| p != prof);
                 }
             });
-            gbox.append(&rb);
+            gbox.append(&cb);
         }
     }
 
@@ -217,7 +214,13 @@ pub fn build_desktop(state: SharedState) -> Page {
         root,
         retranslate,
         on_enter: Rc::new(|| {}),
-        validate: Rc::new(|_| None),
+        validate: Rc::new(|s| {
+            if s.profiles.is_empty() {
+                Some(tr(s.lang, "err_no_desktop").into())
+            } else {
+                None
+            }
+        }),
     }
 }
 
@@ -231,6 +234,14 @@ pub fn build_gfx(state: SharedState) -> Page {
     hint.set_xalign(0.0);
     hint.set_wrap(true);
     body.append(&hint);
+
+    let nv_warn = Label::new(None);
+    nv_warn.add_css_class("amber-text");
+    nv_warn.set_halign(Align::Start);
+    nv_warn.set_xalign(0.0);
+    nv_warn.set_wrap(true);
+    nv_warn.set_visible(sys::has_nvidia_gpu());
+    body.append(&nv_warn);
 
     let mut rbs: Vec<(CheckButton, &'static str)> = Vec::new();
     let mut head: Option<CheckButton> = None;
@@ -257,6 +268,7 @@ pub fn build_gfx(state: SharedState) -> Page {
     let retranslate = Rc::new(move |lang: Lang| {
         title.set_text(tr(lang, "gfx_title"));
         hint.set_text(tr(lang, "gfx_hint"));
+        nv_warn.set_text(tr(lang, "gfx_nvidia_detected"));
         for (rb, drv) in &rbs {
             rb.set_label(Some(tr(lang, drv)));
         }
@@ -305,10 +317,12 @@ pub fn build_software(state: SharedState) -> Page {
         body.append(&rb);
     }
 
+    let editor_box = GtkBox::new(Orientation::Vertical, 6);
+    editor_box.set_margin_top(8);
+
     let lbl_e = form_label();
     lbl_e.add_css_class("section-title");
-    lbl_e.set_margin_top(8);
-    body.append(&lbl_e);
+    editor_box.append(&lbl_e);
 
     let mut head_e: Option<CheckButton> = None;
     let cur_e = state.borrow().editor.clone();
@@ -331,8 +345,9 @@ pub fn build_software(state: SharedState) -> Page {
         if pkg.is_empty() {
             none_rbs.push(rb.clone());
         }
-        body.append(&rb);
+        editor_box.append(&rb);
     }
+    body.append(&editor_box);
 
     let lbl_g = form_label();
     lbl_g.add_css_class("section-title");
@@ -340,7 +355,7 @@ pub fn build_software(state: SharedState) -> Page {
     let cb_p = CheckButton::new();
     cb_p.set_active(state.borrow().protonup);
     {
-        let st = state;
+        let st = state.clone();
         cb_p.connect_toggled(move |b| st.borrow_mut().protonup = b.is_active());
     }
     let hint_p = Label::new(None);
@@ -365,10 +380,18 @@ pub fn build_software(state: SharedState) -> Page {
         }
     });
 
+    let on_enter: Rc<dyn Fn()> = {
+        let st = state;
+        let eb = editor_box;
+        Rc::new(move || {
+            eb.set_visible(!st.borrow().has_plume());
+        })
+    };
+
     Page {
         root,
         retranslate,
-        on_enter: Rc::new(|| {}),
+        on_enter,
         validate: Rc::new(|_| None),
     }
 }
@@ -533,8 +556,9 @@ pub fn build_summary(state: SharedState) -> Page {
             if !s.browser.is_empty() {
                 sw.push(s.browser.as_str());
             }
-            if !s.editor.is_empty() {
-                sw.push(s.editor.as_str());
+            let editor = s.effective_editor();
+            if !editor.is_empty() {
+                sw.push(editor);
             }
             if s.protonup {
                 sw.push("protonup-qt");
@@ -546,6 +570,7 @@ pub fn build_summary(state: SharedState) -> Page {
                 s.repos.join(", ")
             };
 
+            let prof_names = s.profile_names();
             let rows: [(&str, String); 13] = [
                 (
                     tr(l, "lang_label"),
@@ -577,7 +602,11 @@ pub fn build_summary(state: SharedState) -> Page {
                 ),
                 (
                     tr(l, "desktop_label"),
-                    if s.profile_name.is_empty() { ns.into() } else { s.profile_name.clone() },
+                    if prof_names.is_empty() {
+                        ns.into()
+                    } else {
+                        prof_names.join(", ")
+                    },
                 ),
                 (tr(l, "gfx_label"), tr(l, &s.gfx).into()),
                 (tr(l, "sw_label"), sw_str),
@@ -816,8 +845,12 @@ fn persist_install_log() {
 }
 
 enum StreamEvent {
+    Stage(&'static str),
     Chunk(String),
-    Done(bool),
+    Done {
+        ok: bool,
+        verify_err: Option<String>,
+    },
 }
 
 pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressHandle {
@@ -858,6 +891,7 @@ pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressH
 
     let log = TextView::new();
     log.set_editable(false);
+    log.set_cursor_visible(false);
     log.set_monospace(true);
     log.set_top_margin(8);
     log.set_bottom_margin(8);
@@ -902,7 +936,15 @@ pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressH
         let child_arc = child_arc.clone();
 
         Rc::new(move |cfg_path: PathBuf, creds_path: PathBuf| {
-            let lang = state.borrow().lang;
+            let (lang, sel_kernels, sel_gfx) = {
+                let s = state.borrow();
+                let ks: Vec<String> = KERNEL_CHOICES
+                    .iter()
+                    .find(|(k, _, _)| *k == s.kernel)
+                    .map(|(_, _, p)| p.iter().map(|x| (*x).to_string()).collect())
+                    .unwrap_or_else(|| vec!["linux-cachyos-bore".into()]);
+                (s.lang, ks, s.gfx.clone())
+            };
             status.set_text(tr(lang, "progress_running"));
             stage.set_text(tr(lang, "stage_prepare"));
             stage.set_visible(true);
@@ -945,6 +987,18 @@ pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressH
             let (tx, rx) = mpsc::channel::<StreamEvent>();
             let child_slot = child_arc.clone();
             thread::spawn(move || {
+                let mut emit = |text: &str| {
+                    if let Some(ref mut f) = logfile {
+                        let _ = f.write_all(text.as_bytes());
+                        let _ = f.flush();
+                    }
+                    let _ = tx.send(StreamEvent::Chunk(text.to_string()));
+                };
+
+                let _ = tx.send(StreamEvent::Stage("stage_mirrors"));
+                let mirrors_ranked = postcheck::rank_mirrors_before_install(&mut emit);
+
+                let _ = tx.send(StreamEvent::Stage("stage_prepare"));
                 let spawned = Command::new("sh")
                     .args([
                         "-c",
@@ -958,7 +1012,10 @@ pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressH
                     .spawn();
 
                 let Ok(mut child) = spawned else {
-                    let _ = tx.send(StreamEvent::Done(false));
+                    let _ = tx.send(StreamEvent::Done {
+                        ok: false,
+                        verify_err: None,
+                    });
                     return;
                 };
                 let mut stdout = child.stdout.take();
@@ -970,12 +1027,8 @@ pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressH
                         match out.read(&mut buf) {
                             Ok(0) | Err(_) => break,
                             Ok(n) => {
-                                let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-                                if let Some(ref mut f) = logfile {
-                                    let _ = f.write_all(text.as_bytes());
-                                    let _ = f.flush();
-                                }
-                                let _ = tx.send(StreamEvent::Chunk(text));
+                                let text = String::from_utf8_lossy(&buf[..n]);
+                                emit(&text);
                             }
                         }
                     }
@@ -986,7 +1039,37 @@ pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressH
                     .take()
                     .and_then(|mut c| c.wait().ok())
                     .is_some_and(|st| st.success());
-                let _ = tx.send(StreamEvent::Done(ok));
+
+                if !ok {
+                    let _ = tx.send(StreamEvent::Done {
+                        ok: false,
+                        verify_err: None,
+                    });
+                    return;
+                }
+
+                let _ = tx.send(StreamEvent::Stage("stage_verify"));
+                match postcheck::verify_installation(
+                    Path::new("/mnt"),
+                    &sel_kernels,
+                    &sel_gfx,
+                    mirrors_ranked,
+                    &mut emit,
+                ) {
+                    Ok(()) => {
+                        let _ = tx.send(StreamEvent::Done {
+                            ok: true,
+                            verify_err: None,
+                        });
+                    }
+                    Err(err) => {
+                        emit(&format!("[ouvert] ОШИБКА ПРОВЕРКИ: {err}\n"));
+                        let _ = tx.send(StreamEvent::Done {
+                            ok: false,
+                            verify_err: Some(err),
+                        });
+                    }
+                }
             });
 
             let mut dbuf = String::new();
@@ -1006,6 +1089,9 @@ pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressH
                 while let Ok(ev) = rx.try_recv() {
                     let lang = state_ev.borrow().lang;
                     match ev {
+                        StreamEvent::Stage(key) => {
+                            stage_ev.set_text(tr(lang, key));
+                        }
                         StreamEvent::Chunk(chunk) => {
                             dbuf.push_str(&chunk);
                             // Разбиваем по \r, \n и кодам сдвига строки ESC[nA/B/E/F
@@ -1078,7 +1164,7 @@ pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressH
                                 vadj.set_value(vadj.upper());
                             }
                         }
-                        StreamEvent::Done(ok) => {
+                        StreamEvent::Done { ok, verify_err } => {
                             if !dbuf.is_empty() {
                                 if let Some(clean) = clean_display_line(&dbuf) {
                                     let buf = log_ev.buffer();
@@ -1091,10 +1177,16 @@ pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressH
                             persist_install_log();
                             bar_ev.set_visible(false);
                             stage_ev.set_visible(false);
-                            status_ev.set_text(tr(
-                                lang,
-                                if ok { "progress_done" } else { "progress_fail" },
-                            ));
+                            if ok {
+                                status_ev.set_text(tr(lang, "progress_done"));
+                            } else if let Some(err) = verify_err {
+                                status_ev.set_text(&format!(
+                                    "{}\n{err}",
+                                    tr(lang, "progress_fail_verify")
+                                ));
+                            } else {
+                                status_ev.set_text(tr(lang, "progress_fail"));
+                            }
                             reboot_ev.set_visible(true);
                             return glib::ControlFlow::Break;
                         }

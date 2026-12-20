@@ -22,6 +22,7 @@ const ONLINE_REPO_URL: &str = "https://github.com/etern4llyfunny/ouvert-repo/rel
 const PACKAGES: &[&str] = &[
     "cachyos-keyring",
     "cachyos-mirrorlist",
+    "cachyos-rate-mirrors",
     "paru",
     "ouvert-branding",
     "ouvert-keyring",
@@ -405,7 +406,7 @@ pub fn build_custom_commands(s: &InstallState) -> Vec<String> {
     );
 
     cmds.push(format!(
-        "set -e\nsed -i '/^\\[{REPO_NAME}\\]$/,+2d' /etc/pacman.conf\nprintf '\\n[{REPO_NAME}]\\nSigLevel = Required\\nServer = {ONLINE_REPO_URL}\\n' >> /etc/pacman.conf\nrm -f /var/lib/pacman/sync/{REPO_NAME}.db /var/lib/pacman/sync/{REPO_NAME}.db.sig /var/lib/pacman/sync/{REPO_NAME}.files /var/lib/pacman/sync/{REPO_NAME}.files.sig\npacman-key --populate {REPO_NAME} || true\ntimeout -k 10s 300s pacman -Sy || true\n"
+        "set -e\nsed -i '/^\\[{REPO_NAME}\\]$/,+2d' /etc/pacman.conf\nprintf '\\n[{REPO_NAME}]\\nSigLevel = Required\\nServer = {ONLINE_REPO_URL}\\n' >> /etc/pacman.conf\nrm -f /var/lib/pacman/sync/{REPO_NAME}.db /var/lib/pacman/sync/{REPO_NAME}.db.sig /var/lib/pacman/sync/{REPO_NAME}.files /var/lib/pacman/sync/{REPO_NAME}.files.sig\npacman-key --populate {REPO_NAME} || true\npacman-key --populate cachyos || true\ntmp_conf=$(mktemp)\ntrap 'rm -f \"$tmp_conf\"' EXIT\ncat > \"$tmp_conf\" <<'OUVPACEOF'\n[options]\nArchitecture = auto\nSigLevel = Required DatabaseOptional\n\n[{REPO_NAME}]\nSigLevel = Required\nServer = {ONLINE_REPO_URL}\nOUVPACEOF\ntimeout -k 10s 120s pacman -Sy --config \"$tmp_conf\" || true\n"
     ));
 
     cmds.push(
@@ -617,18 +618,31 @@ fn build_disk_config(s: &InstallState) -> Value {
     cfg
 }
 
+pub const NVIDIA_OPEN_GFX: &str = "Nvidia (open kernel module for newer GPUs, Turing+)";
+
 pub fn build_packages(s: &InstallState) -> Vec<String> {
     let mut pkgs: Vec<String> = PACKAGES.iter().map(|p| (*p).to_string()).collect();
+    if s.has_plume() {
+        pkgs.push("plume".into());
+    }
     if !s.browser.is_empty() {
         pkgs.push(s.browser.clone());
     }
     if s.protonup {
         pkgs.push("protonup-qt".into());
     }
-    if !s.editor.is_empty() {
-        pkgs.push(s.editor.clone());
+    let editor = s.effective_editor();
+    if !editor.is_empty() {
+        pkgs.push(editor.into());
     }
-    if s.repos.iter().any(|r| r == "multilib") {
+    let has_multilib = s.repos.iter().any(|r| r == "multilib");
+    if s.gfx == NVIDIA_OPEN_GFX {
+        pkgs.push("nvidia-utils".into());
+        if has_multilib {
+            pkgs.push("lib32-nvidia-utils".into());
+        }
+    }
+    if has_multilib {
         pkgs.push("steam".into());
     }
     pkgs
@@ -643,11 +657,12 @@ pub fn build_config(s: &InstallState) -> Value {
         .map(|(_, _, p)| p.to_vec())
         .unwrap_or_else(|| vec!["linux-cachyos-bore"]);
 
-    let custom_settings = match s.profile.as_str() {
-        "Hyprland" => json!({"Hyprland": {"seat_access": "polkit"}}),
-        "Sway" => json!({"Sway": {"seat_access": "polkit"}}),
-        _ => json!({}),
-    };
+    let mut custom_settings = serde_json::Map::new();
+    for p in &s.profiles {
+        if matches!(p.as_str(), "Hyprland" | "Sway") {
+            custom_settings.insert(p.clone(), json!({"seat_access": "polkit"}));
+        }
+    }
 
     let tz = s
         .timezone
@@ -684,10 +699,10 @@ pub fn build_config(s: &InstallState) -> Value {
         },
         "profile_config": {
             "gfx_driver": s.gfx,
-            "greeter": s.greeter,
+            "greeter": s.selected_greeter(),
             "profile": {
                 "main": "Desktop",
-                "details": [s.profile],
+                "details": s.archinstall_profiles(),
                 "custom_settings": custom_settings,
             },
         },
