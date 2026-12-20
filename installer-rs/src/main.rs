@@ -80,6 +80,83 @@ fn validate_all(s: &InstallState) -> Option<String> {
     pages_rest::validate_user(s)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MonitorRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub area_mm: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MonitorArea {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// Выбирает прямоугольник одного монитора внутри окна, если `cage` растянул его на несколько экранов
+/// (порт `_place()` из `installer/wizard.py`, Патч 63 / Bug 57).
+pub fn pick_target_area(win_w: i32, win_h: i32, monitors: &[MonitorRect]) -> MonitorArea {
+    let fallback = MonitorArea {
+        x: 0,
+        y: 0,
+        w: win_w.max(1),
+        h: win_h.max(1),
+    };
+    if monitors.len() <= 1 {
+        return fallback;
+    }
+    let max_w = monitors.iter().map(|m| m.w).max().unwrap_or(0);
+    let max_h = monitors.iter().map(|m| m.h).max().unwrap_or(0);
+    if win_w <= max_w && win_h <= max_h {
+        return fallback;
+    }
+    let min_x = monitors.iter().map(|m| m.x).min().unwrap_or(0);
+    let min_y = monitors.iter().map(|m| m.y).min().unwrap_or(0);
+    // При равенстве берём первый по списку (min_by_key/max_by_key в Rust возвращает последний, поэтому ищем явно).
+    let mut best = monitors[0];
+    let mut best_key = (best.w as i64 * best.h as i64, best.area_mm);
+    for &m in &monitors[1..] {
+        let key = (m.w as i64 * m.h as i64, m.area_mm);
+        if key > best_key {
+            best = m;
+            best_key = key;
+        }
+    }
+    MonitorArea {
+        x: (best.x - min_x).max(0),
+        y: (best.y - min_y).max(0),
+        w: best.w.max(1),
+        h: best.h.max(1),
+    }
+}
+
+fn read_display_monitors() -> Vec<MonitorRect> {
+    let Some(display) = Display::default() else {
+        return Vec::new();
+    };
+    let list = display.monitors();
+    let mut out = Vec::new();
+    for i in 0..list.n_items() {
+        let Some(obj) = list.item(i) else { continue };
+        let Ok(mon) = obj.downcast::<gtk4::gdk::Monitor>() else {
+            continue;
+        };
+        let g = mon.geometry();
+        out.push(MonitorRect {
+            x: g.x(),
+            y: g.y(),
+            w: g.width(),
+            h: g.height(),
+            area_mm: mon.width_mm() as i64 * mon.height_mm() as i64,
+        });
+    }
+    out
+}
+
 fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
     diskmap::release_stale_mnt();
     load_css();
@@ -123,25 +200,111 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
         window.add_controller(click_ctrl);
     }
 
-    // Внешний Overlay: центрированная панель 920×640 + внутриоконные диалоги + заставка
-    let root_overlay = Overlay::new();
+    // Внешний Overlay: фон на всё окно, панель в пределах ОДНОГО монитора (Патч 63 / Bug 57),
+    // диалоги (затемнение на оба экрана, карточка по центру панели) и заставка (часы на том же экране).
+    let target_area = Rc::new(Cell::new(MonitorArea {
+        x: 0,
+        y: 0,
+        w: 920,
+        h: 640,
+    }));
 
-    let outer = GtkBox::new(Orientation::Vertical, 0);
-    outer.set_hexpand(true);
-    outer.set_vexpand(true);
-    outer.set_halign(Align::Center);
-    outer.set_valign(Align::Center);
+    let root_overlay = Overlay::new();
+    root_overlay.set_hexpand(true);
+    root_overlay.set_vexpand(true);
+
+    // Невидимый DrawingArea в роли базового ребёнка: даёт точные события resize от композитора.
+    let size_probe = gtk4::DrawingArea::new();
+    size_probe.set_hexpand(true);
+    size_probe.set_vexpand(true);
+    size_probe.set_can_target(false);
+    root_overlay.set_child(Some(&size_probe));
+
+    let area_box = GtkBox::new(Orientation::Vertical, 0);
+    area_box.set_halign(Align::Start);
+    area_box.set_valign(Align::Start);
+    area_box.set_size_request(920, 640);
+
+    let panel_center = GtkBox::new(Orientation::Vertical, 0);
+    panel_center.set_hexpand(true);
+    panel_center.set_vexpand(true);
+    panel_center.set_halign(Align::Center);
+    panel_center.set_valign(Align::Center);
 
     let panel = GtkBox::new(Orientation::Vertical, 0);
     panel.add_css_class("installer-panel");
     panel.set_size_request(920, 640);
-    outer.append(&panel);
+    panel_center.append(&panel);
+    area_box.append(&panel_center);
 
-    root_overlay.set_child(Some(&outer));
+    root_overlay.add_overlay(&area_box);
+    root_overlay.set_measure_overlay(&area_box, false);
 
-    let overlay_host = OverlayHost::new(root_overlay.clone(), panel.clone(), kb_mode.clone());
-    let screensaver = Rc::new(Screensaver::new());
+    let overlay_host = OverlayHost::new(
+        root_overlay.clone(),
+        panel.clone(),
+        kb_mode.clone(),
+        target_area.clone(),
+    );
+    let screensaver = Rc::new(Screensaver::new(target_area.clone()));
     root_overlay.add_overlay(&screensaver.widget);
+    root_overlay.set_measure_overlay(&screensaver.widget, false);
+
+    let last_log = Rc::new(RefCell::new((0i32, 0i32, 0usize)));
+    let apply_area: Rc<dyn Fn(i32, i32)> = {
+        let target_area = target_area.clone();
+        let area_box = area_box.clone();
+        let overlay_host = overlay_host.clone();
+        let screensaver = screensaver.clone();
+        let last_log = last_log;
+        Rc::new(move |win_w: i32, win_h: i32| {
+            if win_w <= 0 || win_h <= 0 {
+                return;
+            }
+            let mons = read_display_monitors();
+            let area = pick_target_area(win_w, win_h, &mons);
+            target_area.set(area);
+            area_box.set_margin_start(area.x);
+            area_box.set_margin_top(area.y);
+            area_box.set_size_request(area.w.min(win_w), area.h.min(win_h));
+            overlay_host.relayout();
+            screensaver.widget.queue_draw();
+
+            if mons.len() > 1 && (area.w != win_w || area.h != win_h) {
+                let sig = (win_w, win_h, mons.len());
+                let mut prev = last_log.borrow_mut();
+                if *prev != sig {
+                    *prev = sig;
+                    let desc = mons
+                        .iter()
+                        .map(|m| format!("{}x{}+{}+{}", m.w, m.h, m.x, m.y))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    eprintln!(
+                        "ouvert: окно {win_w}x{win_h}, экраны [{desc}] -> {}x{}+{}+{}",
+                        area.w, area.h, area.x, area.y
+                    );
+                }
+            }
+        })
+    };
+
+    {
+        let aa = apply_area.clone();
+        size_probe.connect_resize(move |_, w, h| {
+            let aa2 = aa.clone();
+            glib::idle_add_local_once(move || aa2(w, h));
+        });
+    }
+    if let Some(display) = Display::default() {
+        let aa = apply_area;
+        let probe = size_probe;
+        display.monitors().connect_items_changed(move |_, _, _, _| {
+            let aa2 = aa.clone();
+            let p2 = probe.clone();
+            glib::idle_add_local_once(move || aa2(p2.width(), p2.height()));
+        });
+    }
 
     window.set_child(Some(&root_overlay));
 
@@ -655,6 +818,34 @@ fn find_first_popover(root: &gtk4::Widget) -> Option<gtk4::Popover> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pick_target_area_keeps_panel_on_single_monitor() {
+        let single = [MonitorRect { x: 0, y: 0, w: 1920, h: 1080, area_mm: 0 }];
+        assert_eq!(
+            pick_target_area(920, 640, &single),
+            MonitorArea { x: 0, y: 0, w: 920, h: 640 }
+        );
+
+        let dual_same = [
+            MonitorRect { x: 0, y: 0, w: 1920, h: 1080, area_mm: 100 },
+            MonitorRect { x: 1920, y: 0, w: 1920, h: 1080, area_mm: 100 },
+        ];
+        assert_eq!(
+            pick_target_area(3840, 1080, &dual_same),
+            MonitorArea { x: 0, y: 0, w: 1920, h: 1080 }
+        );
+
+        // Отрицательная координата левого монитора и больший правый монитор
+        let dual_mixed = [
+            MonitorRect { x: -1920, y: 0, w: 1920, h: 1080, area_mm: 100 },
+            MonitorRect { x: 0, y: 0, w: 2560, h: 1440, area_mm: 200 },
+        ];
+        assert_eq!(
+            pick_target_area(4480, 1440, &dual_mixed),
+            MonitorArea { x: 1920, y: 0, w: 2560, h: 1440 }
+        );
+    }
 
     #[test]
     fn default_timezone_is_empty() {

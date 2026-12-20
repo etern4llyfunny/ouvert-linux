@@ -316,30 +316,51 @@ impl Combo {
 
 // ─────────────────────────── Внутриоконные диалоги (overlay.py) ───────────────────────────
 
+use crate::MonitorArea;
+
 #[derive(Clone)]
 pub struct OverlayHost {
     overlay: Overlay,
     base_panel: Widget,
-    stack: Rc<RefCell<Vec<GtkBox>>>,
+    stack: Rc<RefCell<Vec<(GtkBox, GtkBox)>>>,
+    target_area: Rc<Cell<MonitorArea>>,
     pub kb_mode: Rc<Cell<bool>>,
 }
 
 impl OverlayHost {
-    pub fn new(overlay: Overlay, base_panel: impl IsA<Widget>, kb_mode: Rc<Cell<bool>>) -> Self {
+    pub fn new(
+        overlay: Overlay,
+        base_panel: impl IsA<Widget>,
+        kb_mode: Rc<Cell<bool>>,
+        target_area: Rc<Cell<MonitorArea>>,
+    ) -> Self {
         Self {
             overlay,
             base_panel: base_panel.upcast(),
             stack: Rc::new(RefCell::new(Vec::new())),
+            target_area,
             kb_mode,
         }
     }
 
-    /// Показывает произвольную карточку по центру окна поверх затемнения. Возвращает `close()`.
+    /// Пересчитывает положение открытых диалогов при смене монитора / размера окна.
+    pub fn relayout(&self) {
+        let a = self.target_area.get();
+        for (_, area_wrap) in self.stack.borrow().iter() {
+            area_wrap.set_margin_start(a.x);
+            area_wrap.set_margin_top(a.y);
+            area_wrap.set_size_request(a.w, a.h);
+        }
+    }
+
+    /// Показывает произвольную карточку по центру целевого монитора поверх общего затемнения. Возвращает `close()`.
     pub fn push_card(
         &self,
         card: &impl IsA<Widget>,
         on_escape: Option<Rc<dyn Fn()>>,
     ) -> Rc<dyn Fn()> {
+        let a = self.target_area.get();
+
         let scrim = GtkBox::new(Orientation::Vertical, 0);
         scrim.add_css_class("overlay-scrim");
         scrim.set_hexpand(true);
@@ -347,22 +368,31 @@ impl OverlayHost {
         scrim.set_halign(Align::Fill);
         scrim.set_valign(Align::Fill);
 
+        let area_wrap = GtkBox::new(Orientation::Vertical, 0);
+        area_wrap.set_halign(Align::Start);
+        area_wrap.set_valign(Align::Start);
+        area_wrap.set_margin_start(a.x);
+        area_wrap.set_margin_top(a.y);
+        area_wrap.set_size_request(a.w, a.h);
+
         let center = GtkBox::new(Orientation::Vertical, 0);
         center.set_hexpand(true);
         center.set_vexpand(true);
         center.set_halign(Align::Center);
         center.set_valign(Align::Center);
         center.append(card);
-        scrim.append(&center);
+        area_wrap.append(&center);
+        scrim.append(&area_wrap);
 
-        if let Some(prev) = self.stack.borrow().last() {
+        if let Some((prev, _)) = self.stack.borrow().last() {
             prev.set_sensitive(false);
         } else {
             self.base_panel.set_sensitive(false);
         }
 
         self.overlay.add_overlay(&scrim);
-        self.stack.borrow_mut().push(scrim.clone());
+        self.overlay.set_measure_overlay(&scrim, false);
+        self.stack.borrow_mut().push((scrim.clone(), area_wrap));
 
         if let Some(esc) = on_escape {
             let key = EventControllerKey::new();
@@ -388,10 +418,10 @@ impl OverlayHost {
             closed.set(true);
             {
                 let mut st = stack.borrow_mut();
-                if let Some(pos) = st.iter().position(|w| w == &scrim) {
+                if let Some(pos) = st.iter().position(|(w, _)| w == &scrim) {
                     st.remove(pos);
                 }
-                if let Some(top) = st.last() {
+                if let Some((top, _)) = st.last() {
                     top.set_sensitive(true);
                 } else {
                     base_panel.set_sensitive(true);

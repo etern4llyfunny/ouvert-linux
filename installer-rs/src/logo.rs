@@ -523,7 +523,7 @@ pub struct Screensaver {
 }
 
 impl Screensaver {
-    pub fn new() -> Self {
+    pub fn new(target_area: Rc<Cell<crate::MonitorArea>>) -> Self {
         let area = DrawingArea::new();
         area.set_hexpand(true);
         area.set_vexpand(true);
@@ -549,6 +549,7 @@ impl Screensaver {
 
         {
             let data = data.clone();
+            let target_area = target_area;
             area.set_draw_func(move |w, cr, width, height| {
                 let wf = width as f64;
                 let hf = height as f64;
@@ -589,10 +590,12 @@ impl Screensaver {
                 let sy = d.shift_y as f64;
                 drop(d);
 
-                // Отрисовка даты и часов через Pango контекст виджета (с tnum для ровных секунд)
+                // Отрисовка даты и часов в углу выбранного монитора (Bug 79)
+                let a = target_area.get();
+                let clock_h = if a.h > 0 { a.h } else { height };
                 let pctx = w.pango_context();
 
-                let date_px = (height / 60).max(13);
+                let date_px = (clock_h / 60).max(13);
                 let date_layout = pango::Layout::new(&pctx);
                 let mut date_desc = pango::FontDescription::from_string("Sora, Onest, Noto Sans");
                 date_desc.set_absolute_size((date_px * pango::SCALE) as f64);
@@ -600,14 +603,24 @@ impl Screensaver {
                 date_layout.set_text(&date_str);
                 let (dw, dh) = date_layout.pixel_size();
 
-                let right_x = wf - 28.0 + sx;
-                let bottom_y = hf - 22.0 + sy;
+                let right_x = if a.w > 0 {
+                    (a.x + a.w).min(width) as f64
+                } else {
+                    wf
+                } - 28.0
+                    + sx;
+                let bottom_y = if a.h > 0 {
+                    (a.y + a.h).min(height) as f64
+                } else {
+                    hf
+                } - 22.0
+                    + sy;
 
                 cr.set_source_rgb(0x6F as f64 / 255.0, 0x7C as f64 / 255.0, 0x90 as f64 / 255.0);
                 cr.move_to(right_x - dw as f64, bottom_y - dh as f64);
                 pangocairo_show(&date_layout, cr);
 
-                let clock_px = (height / 14).max(32);
+                let clock_px = (clock_h / 14).max(32);
                 let clock_layout = pango::Layout::new(&pctx);
                 let mut clock_desc =
                     pango::FontDescription::from_string("Sora SemiBold, Onest SemiBold, Noto Sans SemiBold");
