@@ -324,6 +324,9 @@ alias grep='grep --color=auto'
 [ -f /usr/share/zsh/plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh ] && \
   source /usr/share/zsh/plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
 
+if [ "$TERM" = "linux" ] && [ -f "$HOME/.config/starship-tty.toml" ]; then
+  export STARSHIP_CONFIG="$HOME/.config/starship-tty.toml"
+fi
 command -v starship >/dev/null 2>&1 && eval "$(starship init zsh)"
 command -v fastfetch >/dev/null 2>&1 && fastfetch
 ZSHEOF
@@ -354,6 +357,32 @@ style = "bold yellow"
 success_symbol = "[❯](bold green)"
 error_symbol = "[❯](bold red)"
 STAREOF
+cat > /etc/skel/.config/starship-tty.toml <<'STARTTYEOF'
+add_newline = false
+format = "$username$directory$git_branch$git_status$character"
+
+[username]
+style_user = "bold cyan"
+format = "[$user]($style) "
+show_always = false
+
+[directory]
+style = "bold blue"
+truncation_length = 3
+truncate_to_repo = true
+
+[git_branch]
+symbol = "git:"
+style = "bold purple"
+format = "[$symbol$branch]($style) "
+
+[git_status]
+style = "bold yellow"
+
+[character]
+success_symbol = "[>](bold green)"
+error_symbol = "[>](bold red)"
+STARTTYEOF
 if [ -f /etc/default/useradd ]; then
   sed -i 's|^SHELL=.*|SHELL=/usr/bin/zsh|' /etc/default/useradd || true
 fi
@@ -363,7 +392,8 @@ for h in /home/*; do
   [ -e "$h/.zshrc" ] || cp /etc/skel/.zshrc "$h/.zshrc" || true
   mkdir -p "$h/.config"
   [ -e "$h/.config/starship.toml" ] || cp /etc/skel/.config/starship.toml "$h/.config/starship.toml" || true
-  chown -R "$u:$u" "$h/.zshrc" "$h/.config/starship.toml" 2>/dev/null || true
+  [ -e "$h/.config/starship-tty.toml" ] || cp /etc/skel/.config/starship-tty.toml "$h/.config/starship-tty.toml" || true
+  chown -R "$u:$u" "$h/.zshrc" "$h/.config/starship.toml" "$h/.config/starship-tty.toml" 2>/dev/null || true
   chsh -s /usr/bin/zsh "$u" 2>/dev/null || true
 done
 "#
@@ -417,9 +447,26 @@ pub fn build_custom_commands(s: &InstallState) -> Vec<String> {
         "set -e\nmkdir -p /etc/waterfox/policies\ncat > /etc/waterfox/policies/policies.json <<'DDGEOF'\n{\n  \"policies\": {\n    \"AppAutoUpdate\": false,\n    \"ManualAppUpdateOnly\": true,\n    \"SearchEngines\": {\n      \"Default\": \"DuckDuckGo\"\n    }\n  }\n}\nDDGEOF\n".into(),
     );
 
-    cmds.push(
-        "set -e\nrm -f /etc/os-release\ncat > /etc/os-release <<'OSREOF'\nNAME=\"Ouvert Linux\"\nPRETTY_NAME=\"Ouvert Linux\"\nID=ouvert\nID_LIKE=arch\nBUILD_ID=rolling\nANSI_COLOR=\"38;2;46;159;240\"\nLOGO=ouvert\nOSREOF\nsed -i 's|^#\\?GRUB_DISTRIBUTOR=.*|GRUB_DISTRIBUTOR=\"Ouvert\"|' /etc/default/grub\ngrep -q '^GRUB_BACKGROUND=' /etc/default/grub && sed -i 's|^GRUB_BACKGROUND=.*|GRUB_BACKGROUND=\"/usr/share/ouvert/grub-bg.png\"|' /etc/default/grub || echo 'GRUB_BACKGROUND=\"/usr/share/ouvert/grub-bg.png\"' >> /etc/default/grub\ngrep -q '^GRUB_TERMINAL_OUTPUT=' /etc/default/grub && sed -i 's|^GRUB_TERMINAL_OUTPUT=.*|GRUB_TERMINAL_OUTPUT=console|' /etc/default/grub || echo 'GRUB_TERMINAL_OUTPUT=console' >> /etc/default/grub\ngrep -q '^GRUB_DISABLE_OS_PROBER=' /etc/default/grub && sed -i 's|^GRUB_DISABLE_OS_PROBER=.*|GRUB_DISABLE_OS_PROBER=false|' /etc/default/grub || echo 'GRUB_DISABLE_OS_PROBER=false' >> /etc/default/grub\ngrep -q '^GRUB_DISABLE_BOOTNEXT=' /etc/default/grub && sed -i 's|^GRUB_DISABLE_BOOTNEXT=.*|GRUB_DISABLE_BOOTNEXT=true|' /etc/default/grub || echo 'GRUB_DISABLE_BOOTNEXT=true' >> /etc/default/grub\ngrub-mkconfig -o /boot/grub/grub.cfg\n".into(),
-    );
+    let kernels: Vec<&str> = KERNEL_CHOICES
+        .iter()
+        .find(|(k, _, _)| *k == s.kernel)
+        .map(|(_, _, p)| p.to_vec())
+        .unwrap_or_else(|| vec!["linux-cachyos-bore"]);
+    let grub_top_level_line = if kernels.len() > 1 {
+        format!("set_grub_var GRUB_TOP_LEVEL '\"/boot/vmlinuz-{}\"'\n", kernels[0])
+    } else {
+        String::new()
+    };
+
+    cmds.push(format!(
+        "set -e\nrm -f /etc/os-release\ncat > /etc/os-release <<'OSREOF'\nNAME=\"Ouvert Linux\"\nPRETTY_NAME=\"Ouvert Linux\"\nID=ouvert\nID_LIKE=arch\nBUILD_ID=rolling\nANSI_COLOR=\"38;2;46;159;240\"\nLOGO=ouvert\nOSREOF\nset_grub_var() {{\n  k=\"$1\"; v=\"$2\"\n  if grep -q \"^${{k}}=\" /etc/default/grub; then\n    sed -i \"s|^${{k}}=.*|${{k}}=${{v}}|\" /etc/default/grub\n  elif grep -q \"^#${{k}}=\" /etc/default/grub; then\n    sed -i \"s|^#${{k}}=.*|${{k}}=${{v}}|\" /etc/default/grub\n  else\n    printf '%s=%s\\n' \"$k\" \"$v\" >> /etc/default/grub\n  fi\n}}\nset_grub_var GRUB_DISTRIBUTOR '\"Ouvert\"'\nset_grub_var GRUB_BACKGROUND '\"/usr/share/ouvert/grub-bg.png\"'\nset_grub_var GRUB_TERMINAL_OUTPUT 'console'\nset_grub_var GRUB_DISABLE_OS_PROBER 'false'\nset_grub_var GRUB_DISABLE_BOOTNEXT 'true'\n{grub_top_level_line}grub-mkconfig -o /boot/grub/grub.cfg\n"
+    ));
+
+    if s.has_plume() && s.selected_greeter() == "lightdm-gtk-greeter" && s.profiles.len() > 1 {
+        cmds.push(
+            "if [ -f /etc/lightdm/lightdm.conf ]; then\n  if grep -q '^user-session=' /etc/lightdm/lightdm.conf; then\n    sed -i 's|^user-session=.*|user-session=plume|' /etc/lightdm/lightdm.conf\n  elif grep -q '^#user-session=' /etc/lightdm/lightdm.conf; then\n    sed -i 's|^#user-session=.*|user-session=plume|' /etc/lightdm/lightdm.conf\n  elif grep -q '^\\[Seat:\\*\\]$' /etc/lightdm/lightdm.conf; then\n    sed -i '/^\\[Seat:\\*\\]$/a user-session=plume' /etc/lightdm/lightdm.conf\n  fi\nfi\n".into(),
+        );
+    }
 
     cmds.push(
         "mkdir -p /etc/dconf/profile /etc/dconf/db/gdm.d\n[ -f /etc/dconf/profile/gdm ] || cat > /etc/dconf/profile/gdm <<'GDMPEOF'\nuser-db:user\nsystem-db:gdm\nfile-db:/usr/share/gdm/greeter-dconf-defaults\nGDMPEOF\ncat > /etc/dconf/db/gdm.d/07-ouvert-nologo <<'GDMLEOF'\n[org/gnome/login-screen]\nlogo=''\nGDMLEOF\nif command -v dconf >/dev/null 2>&1; then\n  mkdir -p /etc/dconf/profile /etc/dconf/db/local.d\n  [ -f /etc/dconf/profile/user ] || cat > /etc/dconf/profile/user <<'USRPEOF'\nuser-db:user\nsystem-db:local\nUSRPEOF\n  cat > /etc/dconf/db/local.d/01-ouvert-background <<'BGEOF'\n[org/gnome/desktop/background]\npicture-uri='file:///usr/share/wallpapers/Ouvert/ouvert.png'\npicture-uri-dark='file:///usr/share/wallpapers/Ouvert/ouvert.png'\npicture-options='zoom'\n\n[org/cinnamon/desktop/background]\npicture-uri='file:///usr/share/wallpapers/Ouvert/ouvert.png'\nBGEOF\n  dconf update || true\nfi\nif [ -d /usr/share/backgrounds/xfce ]; then\n  for f in /usr/share/backgrounds/xfce/*; do\n    cp -f /usr/share/wallpapers/Ouvert/ouvert.png \"$f\" || true\n  done\nfi\nif [ -d /usr/share/wallpapers/Next/contents ]; then\n  for f in /usr/share/wallpapers/Next/contents/images/*.png /usr/share/wallpapers/Next/contents/images_dark/*.png; do\n    cp -f /usr/share/wallpapers/Ouvert/ouvert.png \"$f\" || true\n  done\nfi\nif [ -d /usr/share/cosmic ] && [ -d /etc/skel/.config/cosmic ]; then\n  for h in /home/*; do\n    [ -d \"$h\" ] || continue\n    u=$(basename \"$h\")\n    mkdir -p \"$h/.config\"\n    cp -r --update=none /etc/skel/.config/cosmic \"$h/.config/\" || true\n    chown -R \"$u:$u\" \"$h/.config\" 2>/dev/null || true\n  done\nfi\nfor h in /home/*; do\n  [ -d \"$h\" ] || continue\n  u=$(basename \"$h\")\n  if [ ! -e \"$h/.config/fastfetch/config.jsonc\" ]; then\n    mkdir -p \"$h/.config/fastfetch\"\n    cp /etc/skel/.config/fastfetch/config.jsonc \"$h/.config/fastfetch/\" || true\n  fi\n  chown -R \"$u:$u\" \"$h/.config\" 2>/dev/null || true\ndone\nprintf '\\n# Ouvert Linux\\ncommand -v fastfetch >/dev/null 2>&1 && fastfetch\\n' >> /etc/skel/.bashrc\nfor h in /home/*; do\n  [ -d \"$h\" ] || continue\n  printf '\\n# Ouvert Linux\\ncommand -v fastfetch >/dev/null 2>&1 && fastfetch\\n' >> \"$h/.bashrc\"\n  chown \"$(basename \"$h\"):$(basename \"$h\")\" \"$h/.bashrc\" || true\ndone\n".into(),

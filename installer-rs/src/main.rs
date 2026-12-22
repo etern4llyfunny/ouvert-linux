@@ -174,7 +174,7 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
         .default_height(640)
         .decorated(false)
         .build();
-    window.set_size_request(920, 640);
+    window.set_size_request(800, 560);
     window.add_css_class("window-bg");
 
     // Отслеживание Tab/Shift+Tab и кликов мыши на уровне всего окна (Патч 71)
@@ -223,7 +223,7 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
     let area_box = GtkBox::new(Orientation::Vertical, 0);
     area_box.set_halign(Align::Start);
     area_box.set_valign(Align::Start);
-    area_box.set_size_request(920, 640);
+    area_box.set_size_request(800, 560);
 
     let panel_center = GtkBox::new(Orientation::Vertical, 0);
     panel_center.set_hexpand(true);
@@ -233,7 +233,7 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
 
     let panel = GtkBox::new(Orientation::Vertical, 0);
     panel.add_css_class("installer-panel");
-    panel.set_size_request(920, 640);
+    panel.set_size_request(800, 560);
     panel_center.append(&panel);
     area_box.append(&panel_center);
 
@@ -254,6 +254,7 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
     let apply_area: Rc<dyn Fn(i32, i32)> = {
         let target_area = target_area.clone();
         let area_box = area_box.clone();
+        let panel = panel.clone();
         let overlay_host = overlay_host.clone();
         let screensaver = screensaver.clone();
         let last_log = last_log;
@@ -264,9 +265,12 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
             let mons = read_display_monitors();
             let area = pick_target_area(win_w, win_h, &mons);
             target_area.set(area);
+            let aw = area.w.min(win_w);
+            let ah = area.h.min(win_h);
             area_box.set_margin_start(area.x);
             area_box.set_margin_top(area.y);
-            area_box.set_size_request(area.w.min(win_w), area.h.min(win_h));
+            area_box.set_size_request(aw, ah);
+            panel.set_size_request(aw.min(920), ah.min(640));
             overlay_host.relayout();
             screensaver.widget.queue_draw();
 
@@ -387,6 +391,8 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
     // --- Стек из 12 страниц ---
     let stack = Stack::new();
     stack.set_vexpand(true);
+    stack.set_vhomogeneous(false);
+    stack.set_hhomogeneous(false);
     stack.set_transition_type(StackTransitionType::None);
 
     // --- Нижняя навигация (поля 36, 12, 36, 20 как в wizard.py) ---
@@ -692,15 +698,21 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
         let fc = force_close.clone();
         let app_c = app.clone();
         let step = Rc::new(Cell::new(0usize));
-        glib::timeout_add_local(Duration::from_millis(80), move || {
+        let retries = Rc::new(Cell::new(0usize));
+        glib::timeout_add_local(Duration::from_millis(120), move || {
             let s = step.get();
             if s > 0 && s <= pages_c.len() {
-                save_widget_png(&win_c, &format!("{dir}/page_{:02}.png", s - 1));
+                let path = format!("{dir}/page_{:02}.png", s - 1);
+                if !save_widget_png(&win_c, &path) && retries.get() < 5 {
+                    retries.set(retries.get() + 1);
+                    return glib::ControlFlow::Continue;
+                }
+                retries.set(0);
             }
             if s < pages_c.len() {
                 cur_c.set(s);
                 stack_c.set_visible_child_name(&format!("p{s}"));
-                if s == 3 || s == 4 || s == 10 {
+                if s == 3 || s == 4 || s == 8 || s == 10 {
                     (pages_c[s].on_enter)();
                 }
                 upd_c();
@@ -768,21 +780,31 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
     }
 }
 
-fn save_widget_png(widget: &impl IsA<gtk4::Widget>, path: &str) {
+fn save_widget_png(widget: &impl IsA<gtk4::Widget>, path: &str) -> bool {
     let w_ref = widget.as_ref();
     let paintable = gtk4::WidgetPaintable::new(Some(w_ref));
     let w = w_ref.width().max(1);
     let h = w_ref.height().max(1);
     let snap = gtk4::Snapshot::new();
     paintable.snapshot(&snap, w as f64, h as f64);
-    if let Some(node) = snap.to_node() {
-        if let Some(native) = w_ref.native() {
-            if let Some(renderer) = native.renderer() {
-                let tex = renderer.render_texture(&node, None);
-                let _ = tex.save_to_png(path);
-            }
-        }
+    let Some(node) = snap.to_node() else {
+        eprintln!("dump: empty snapshot for {path} ({w}x{h})");
+        return false;
+    };
+    let Some(native) = w_ref.native() else {
+        eprintln!("dump: no native surface for {path}");
+        return false;
+    };
+    let Some(renderer) = native.renderer() else {
+        eprintln!("dump: no renderer for {path}");
+        return false;
+    };
+    let tex = renderer.render_texture(&node, None);
+    if let Err(e) = tex.save_to_png(path) {
+        eprintln!("dump: failed to save {path}: {e}");
+        return false;
     }
+    true
 }
 
 fn find_first_combo_btn(root: &gtk4::Widget) -> Option<Button> {
@@ -935,5 +957,36 @@ BYT;
         std::fs::write(dev.join("vendor"), "0x1002\n").unwrap();
         assert!(!sys::has_nvidia_gpu_in(&base));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn grub_top_level_lightdm_and_starship_tty() {
+        let mut s = InstallState::default();
+        s.kernel = "cachyos-bore+lts".into();
+        s.profiles = vec!["Plume".into(), "Hyprland".into()];
+        let cmds = config_gen::build_custom_commands(&s);
+        let joined = cmds.join("\n");
+        assert!(joined.contains("set_grub_var GRUB_TOP_LEVEL '\"/boot/vmlinuz-linux-cachyos-bore\"'"));
+        assert!(joined.contains("sed -i \"s|^#${k}=.*|${k}=${v}|\" /etc/default/grub"));
+        assert!(joined.contains("user-session=plume"));
+        assert!(joined.contains("starship-tty.toml"));
+        assert!(joined.contains("success_symbol = \"[>](bold green)\""));
+
+        let mut single = InstallState::default();
+        single.kernel = "cachyos-bore".into();
+        single.profiles = vec!["Plume".into()];
+        let single_joined = config_gen::build_custom_commands(&single).join("\n");
+        assert!(!single_joined.contains("GRUB_TOP_LEVEL"));
+        assert!(!single_joined.contains("user-session=plume"));
+    }
+
+    #[test]
+    fn rebrand_arch_preserves_ntp_notice() {
+        let ntp = "Activating systemd-timesyncd for time synchronization using Arch Linux and ntp.org NTP servers";
+        assert_eq!(pages_rest::rebrand_arch(ntp), ntp);
+        assert_eq!(
+            pages_rest::rebrand_arch("Welcome to Arch Linux!"),
+            "Welcome to Ouvert Linux!"
+        );
     }
 }

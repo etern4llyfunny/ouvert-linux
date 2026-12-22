@@ -128,6 +128,9 @@ impl Combo {
         row.append(&label);
         row.append(&arrow);
         button.set_child(Some(&row));
+        // Не даём внутреннему label.hexpand(true) растягивать саму кнопку;
+        // вызывающий код включает hexpand на button явно (например, net_combo).
+        button.set_hexpand(false);
 
         let pop = Popover::new();
         pop.set_parent(&button);

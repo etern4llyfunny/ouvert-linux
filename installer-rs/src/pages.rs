@@ -696,16 +696,21 @@ pub fn build_disk(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> Page {
             glib::timeout_add_local(Duration::from_millis(40), move || match rx.try_recv() {
                 Ok(disks) => {
                     em_c.set_visible(disks.is_empty());
-                    let sel = st_c.borrow().disk.clone();
-                    let mut head: Option<CheckButton> = None;
+                    let mut sel = st_c.borrow().disk.clone();
+                    // Скрытый лидер группы: даже один диск рисуется круглой радиокнопкой
+                    // и не снимается повторным кликом.
+                    let head = CheckButton::new();
+                    head.set_visible(false);
+                    lb_c.append(&head);
+                    if let Some(ref sp) = sel {
+                        if !disks.iter().any(|d| d.path == *sp) {
+                            sel = None;
+                        }
+                    }
                     for d in disks {
                         let desc = d.display_line();
                         let rb = CheckButton::with_label(&desc);
-                        if let Some(ref g) = head {
-                            rb.set_group(Some(g));
-                        } else {
-                            head = Some(rb.clone());
-                        }
+                        rb.set_group(Some(&head));
                         if sel.as_deref() == Some(d.path.as_str()) {
                             rb.set_active(true);
                         }
@@ -863,6 +868,8 @@ pub fn build_partitioning(
     manual_hint.set_halign(Align::Start);
     manual_hint.set_xalign(0.0);
     manual_hint.set_wrap(true);
+    manual_hint.set_width_chars(1);
+    manual_hint.set_max_width_chars(62);
     manual_hint.set_hexpand(true);
 
     let edit_btn = Button::new();
@@ -1255,7 +1262,10 @@ pub fn build_partitioning(
     }
     {
         let rp = reload_parts.clone();
-        refresh_btn.connect_clicked(move |_| rp());
+        refresh_btn.connect_clicked(move |_| {
+            diskmap::release_stale_mnt();
+            rp();
+        });
     }
     {
         let st = state.clone();
@@ -1359,7 +1369,8 @@ fn build_manual_row(
         cur_fs_disp
     )));
     info.set_xalign(0.0);
-    info.set_size_request(280, -1);
+    info.set_size_request(250, -1);
+    info.set_ellipsize(gtk4::pango::EllipsizeMode::End);
 
     let mount_cb = Combo::new(130, kb_mode);
     let mut mp_items = vec![(String::new(), tr(lang, "part_mount_none").to_string())];

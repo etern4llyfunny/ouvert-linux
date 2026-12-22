@@ -286,11 +286,13 @@ pub fn build_gfx(state: SharedState) -> Page {
 
 pub fn build_software(state: SharedState) -> Page {
     let (root, title, body) = page_shell();
-    body.set_spacing(6);
+
+    let inner = GtkBox::new(Orientation::Vertical, 6);
+    inner.set_margin_end(6);
 
     let lbl_b = form_label();
     lbl_b.add_css_class("section-title");
-    body.append(&lbl_b);
+    inner.append(&lbl_b);
 
     let mut none_rbs: Vec<CheckButton> = Vec::new();
     let mut head_b: Option<CheckButton> = None;
@@ -314,7 +316,7 @@ pub fn build_software(state: SharedState) -> Page {
         if pkg.is_empty() {
             none_rbs.push(rb.clone());
         }
-        body.append(&rb);
+        inner.append(&rb);
     }
 
     let editor_box = GtkBox::new(Orientation::Vertical, 6);
@@ -347,7 +349,7 @@ pub fn build_software(state: SharedState) -> Page {
         }
         editor_box.append(&rb);
     }
-    body.append(&editor_box);
+    inner.append(&editor_box);
 
     let lbl_g = form_label();
     lbl_g.add_css_class("section-title");
@@ -364,9 +366,15 @@ pub fn build_software(state: SharedState) -> Page {
     hint_p.set_xalign(0.0);
     hint_p.set_wrap(true);
 
-    body.append(&lbl_g);
-    body.append(&cb_p);
-    body.append(&hint_p);
+    inner.append(&lbl_g);
+    inner.append(&cb_p);
+    inner.append(&hint_p);
+
+    let scroll = ScrolledWindow::new();
+    scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    scroll.set_vexpand(true);
+    scroll.set_child(Some(&inner));
+    body.append(&scroll);
 
     let retranslate = Rc::new(move |lang: Lang| {
         title.set_text(tr(lang, "sw_title"));
@@ -727,7 +735,7 @@ fn strip_log_prefix(s: &str) -> &str {
     s
 }
 
-fn rebrand_arch(s: &str) -> String {
+pub(crate) fn rebrand_arch(s: &str) -> String {
     let bytes = s.as_bytes();
     let needle = b"Arch Linux";
     let mut out = String::with_capacity(s.len() + 16);
@@ -739,7 +747,8 @@ fn rebrand_arch(s: &str) -> String {
             let next_pos = i + needle.len();
             let next_word = next_pos < bytes.len()
                 && (bytes[next_pos].is_ascii_alphanumeric() || bytes[next_pos] == b'_');
-            if !prev_word && !next_word {
+            let is_ntp = s[i..].starts_with("Arch Linux and ntp.org");
+            if !prev_word && !next_word && !is_ntp {
                 out.push_str(&s[last..i]);
                 out.push_str("Ouvert Linux");
                 i = next_pos;
@@ -996,7 +1005,7 @@ pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressH
                 };
 
                 let _ = tx.send(StreamEvent::Stage("stage_mirrors"));
-                let mirrors_ranked = postcheck::rank_mirrors_before_install(&mut emit);
+                let mirrors_ranked = postcheck::rank_mirrors_before_install(lang, &mut emit);
 
                 let _ = tx.send(StreamEvent::Stage("stage_prepare"));
                 let spawned = Command::new("sh")
@@ -1054,6 +1063,7 @@ pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressH
                     &sel_kernels,
                     &sel_gfx,
                     mirrors_ranked,
+                    lang,
                     &mut emit,
                 ) {
                     Ok(()) => {
@@ -1063,7 +1073,11 @@ pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressH
                         });
                     }
                     Err(err) => {
-                        emit(&format!("[ouvert] ОШИБКА ПРОВЕРКИ: {err}\n"));
+                        let prefix = match lang {
+                            Lang::Ru => "[ouvert] ОШИБКА ПРОВЕРКИ",
+                            Lang::En => "[ouvert] VERIFICATION ERROR",
+                        };
+                        emit(&format!("{prefix}: {err}\n"));
                         let _ = tx.send(StreamEvent::Done {
                             ok: false,
                             verify_err: Some(err),
