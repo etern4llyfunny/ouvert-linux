@@ -121,8 +121,8 @@ pub fn tr<'a>(lang: Lang, key: &'a str) -> &'a str {
             "The password is asked at every boot, before login.\nIf you forget it, the data is gone for good.",
         ),
         "part_manual_hint" => (
-            "Назначьте точки монтирования. «/» обязателен, «/boot» тоже.\nБез галки «Форматировать» данные раздела сохранятся. Создать или удалить раздел — кнопка «Изменить разделы…».",
-            "Assign the mountpoints. “/” is required, “/boot” too.\nWithout “Format” the partition data is kept. To add or remove partitions use “Edit partitions…”.",
+            "Назначьте / и /boot. Для /boot на ext4 в UEFI нужен отдельный /efi на FAT32.\nДаже без форматирования установщик обновит файлы загрузки.",
+            "Assign / and /boot. For ext4 /boot in UEFI mode, assign a separate FAT32 /efi.\nBoot files will be updated even without formatting.",
         ),
         "part_no_parts" => (
             "На диске нет разделов. Создайте их кнопкой «Изменить разделы…» или выберите «Стереть диск».",
@@ -344,6 +344,19 @@ pub fn tr<'a>(lang: Lang, key: &'a str) -> &'a str {
         ),
         "root_small" => ("Для корня нужно хотя бы 8 ГиБ.", "Root requires at least 8 GiB."),
         "boot_small" => ("Для /boot нужно хотя бы 256 МиБ.", "/boot requires at least 256 MiB."),
+        "boot_space" => ("Для /boot требуется свободного места минимум", "Minimum free space needed on /boot is"),
+        "boot_conflict" => (
+            "Этот путь мешает безопасно обновить загрузку. Сохраните указанный файл вне /boot или выберите другой раздел для /boot.",
+            "This path conflicts with the new boot files. Back it up outside /boot or choose another /boot partition.",
+        ),
+        "boot_unverified" => (
+            "Не удалось проверить /boot. Если на ext4 стоит флаг ESP, требуется существующий Linux /boot с GRUB и отдельный /efi на FAT32.",
+            "Could not verify /boot. An ESP-marked ext4 partition must contain an existing Linux /boot with GRUB and have a separate FAT32 /efi.",
+        ),
+        "existing_root" => (
+            "На разделе уже есть система или его не удалось проверить. Для / выберите пустой раздел. Перед форматированием сохраните нужные данные.",
+            "The partition already contains a system or could not be checked. Choose an empty root partition. Back up your data before formatting.",
+        ),
         "esp_space" => (
             "Не удалось подтвердить, что на EFI-разделе достаточно свободного места.",
             "Could not confirm enough free space on the EFI partition.",

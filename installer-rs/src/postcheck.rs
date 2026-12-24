@@ -7,7 +7,9 @@ use std::sync::mpsc;
 use std::thread;
 
 use crate::config_gen;
-use crate::state::Lang;
+use crate::state::{InstallState, Lang};
+
+mod boot;
 
 fn tr_pair(lang: Lang, ru: &str, en: &str) -> String {
     match lang {
@@ -69,7 +71,7 @@ pub fn repo_order_ok(pacman_conf: &str, lang: Lang) -> Result<(), String> {
 /// (не использует `uname -r` Live ISO).
 pub fn find_target_kernel_releases(
     modules_dir: &Path,
-    expected_kernels: &[String],
+    expected_kernels: &[&str],
     lang: Lang,
 ) -> Result<Vec<KernelRelease>, String> {
     let rd = fs::read_dir(modules_dir).map_err(|e| {
@@ -102,9 +104,9 @@ pub fn find_target_kernel_releases(
     found.sort_by(|a, b| a.release.cmp(&b.release));
 
     let mut out = Vec::new();
-    for expected in expected_kernels {
+    for &expected in expected_kernels {
         let matches: Vec<&KernelRelease> =
-            found.iter().filter(|k| &k.pkgbase == expected).collect();
+            found.iter().filter(|k| k.pkgbase == expected).collect();
         match matches.as_slice() {
             [] => {
                 return Err(tr_pair(
@@ -461,13 +463,13 @@ pub fn copy_ranked_mirrorlists(
 /// Итоговая проверка установленной системы в `target_root` (после выхода `archinstall`).
 pub fn verify_installation(
     target_root: &Path,
-    kernels: &[String],
-    gfx: &str,
-    plume: bool,
+    plan: &InstallState,
     mirrors_ranked: bool,
-    lang: Lang,
     log_cb: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
+    let lang = plan.lang;
+    let kernels = plan.kernel_packages();
+    let plume = plan.has_plume();
     let target_s = target_root.to_string_lossy().into_owned();
     if !is_mounted(&target_s) {
         return Err(tr_pair(
@@ -530,7 +532,7 @@ pub fn verify_installation(
         verify_boot_images(&target_root.join("boot"), &kr.pkgbase, lang)?;
     }
 
-    if gfx == config_gen::NVIDIA_OPEN_GFX {
+    if plan.gfx == config_gen::NVIDIA_OPEN_GFX {
         // Соответствует логике archinstall (profiles_handler.py):
         // для ядер с дефисом (linux-cachyos-bore, linux-lts) ставится nvidia-open-dkms,
         // для ванильного `linux` — готовый nvidia-open.
@@ -719,11 +721,15 @@ pub fn verify_installation(
                     &format!("mkinitcpio -P exited with code {rc}."),
                 ));
             }
-            for kr in &releases {
-                verify_boot_images(&target_root.join("boot"), &kr.pkgbase, lang)?;
-            }
         }
     }
+
+    log_cb(&tr_pair(
+        lang,
+        "[ouvert] Проверка fstab, модулей, initramfs и первого пункта GRUB...\n",
+        "[ouvert] Checking fstab, modules, initramfs and the first GRUB entry...\n",
+    ));
+    boot::verify(target_root, plan, &releases, log_cb)?;
 
     log_cb(&tr_pair(
         lang,
@@ -769,7 +775,7 @@ mod tests {
         // Посторонний каталог без pkgbase игнорируется
         fs::create_dir_all(d.join("7.3.1-1-cachyos-bore")).unwrap();
 
-        let got = find_target_kernel_releases(&d, &["linux-cachyos-bore".into()], Lang::Ru).unwrap();
+        let got = find_target_kernel_releases(&d, &["linux-cachyos-bore"], Lang::Ru).unwrap();
         assert_eq!(
             got,
             vec![KernelRelease {
@@ -777,7 +783,7 @@ mod tests {
                 release: "7.3.9-1-cachyos-bore".into(),
             }]
         );
-        let en_err = find_target_kernel_releases(&d, &["linux-lts".into()], Lang::En).unwrap_err();
+        let en_err = find_target_kernel_releases(&d, &["linux-lts"], Lang::En).unwrap_err();
         assert!(en_err.is_ascii(), "expected ASCII English error, got: {en_err}");
 
         assert!(verify_headers_match(

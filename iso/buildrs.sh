@@ -61,6 +61,8 @@ mkdir "${PROFILE_DIR}"
 rsync -a \
   --exclude 'airootfs/opt/ouvert-installer' \
   --exclude 'airootfs/opt/ouvert-repo' \
+  --exclude '*.p[0-9]*bak*' \
+  --exclude '*.bak' --exclude '*~' \
   profile/ "${PROFILE_DIR}/"
 
 # 4. Rust-установщик
@@ -77,6 +79,9 @@ repo-add "${REPO_DIR}/ouvert.db.tar.gz" "${REPO_DIR}"/*.pkg.tar.zst
 # Эти пакеты нужны archinstall из /opt в Live. В сборку базовой системы
 # не передаём репозиторий без обязательной подписи и абсолютный путь хоста.
 sed -i '/^\[ouvert\]$/,/^\[/{ /^\[ouvert\]$/d; /^\[/!d; }' "${PROFILE_DIR}/pacman.conf"
+# Для лимита 2 ГиБ на файл релиза исключаем дубликаты байткода python -O/-OO
+# и часть документации только из Live. Сохраняем man и лицензии.
+sed -i '/^\[options\]$/a NoExtract = usr/lib/python*/__pycache__/*.opt-*.pyc usr/share/doc/*/ChangeLog* usr/share/doc/*/NEWS* usr/share/doc/*/html/*' "${PROFILE_DIR}/pacman.conf"
 pacman-conf --config "${PROFILE_DIR}/pacman.conf" --repo-list
 
 echo "== Репо в ISO: =="
@@ -89,6 +94,7 @@ grep -qx 'gtk4' "${PROFILE_DIR}/packages.x86_64" || echo 'gtk4' >> "${PROFILE_DI
 
 # 7. Имя ISO и права на бинарник в profiledef.sh
 sed -i 's/^iso_name="ouvert"$/iso_name="ouvert-rs"/' "${PROFILE_DIR}/profiledef.sh"
+sed -i 's/^iso_version="\([0-9.]*\)"$/iso_version="\1-rs.1"/' "${PROFILE_DIR}/profiledef.sh"
 sed -i '/^file_permissions=(/a\  ["/opt/ouvert-installer/ouvert-installer"]="0:0:755"' "${PROFILE_DIR}/profiledef.sh"
 
 # 8. Автозапуск Rust-установщика на tty1 (с fallback на pixman + cairo)

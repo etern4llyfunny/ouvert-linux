@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config_gen::ConfigFiles;
 use crate::i18n::tr;
-use crate::state::{InstallState, KERNEL_CHOICES};
+use crate::state::InstallState;
 use crate::{postcheck, sys};
 
 pub struct Installation {
@@ -58,15 +58,8 @@ impl Installation {
             Err(format!("archinstall ({} {code})", tr(lang, "exit_code")))
         } else {
             stage("stage_verify");
-            let kernels: Vec<String> = KERNEL_CHOICES
-                .iter()
-                .find(|(k, _, _)| *k == plan.kernel)
-                .map(|(_, _, pkgs)| pkgs.iter().map(|p| (*p).into()).collect())
-                .unwrap_or_else(|| vec!["linux-cachyos-bore".into()]);
-            postcheck::verify_installation(
-                Path::new("/mnt"), &kernels, &plan.gfx, plan.has_plume(), ranked, lang, &mut emit,
-            )
-            .map_err(|e| format!("{}\n{e}", tr(lang, "progress_fail_verify")))
+            postcheck::verify_installation(Path::new("/mnt"), &plan, ranked, &mut emit)
+                .map_err(|e| format!("{}\n{e}", tr(lang, "progress_fail_verify")))
         };
         if result.is_ok()
             && let Err(e) = crate::wifi::transfer(

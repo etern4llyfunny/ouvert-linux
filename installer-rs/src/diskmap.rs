@@ -244,15 +244,22 @@ pub fn describe(item: &MapItem, ctx: &DiskContext) -> String {
     fs
 }
 
-/// Не монтируем неизвестные файловые системы для проверки содержимого ESP.
-/// vfat ищет имена без учёта регистра. Ошибки чтения не считаем отсутствием файла.
-fn inspect_esp<T>(dev: &str, read: impl FnOnce(&Path) -> Option<T>) -> Option<T> {
+/// Только известные ФС и без воспроизведения журнала на сохраняемом разделе.
+pub fn inspect_read_only<T>(dev: &str, fs_type: &str, read: impl FnOnce(&Path) -> Option<T>) -> Option<T> {
     if !crate::sys::is_live_root() {
         return None;
     }
-    let tmp = gtk4::glib::mkdtemp("/run/ouvert-esp-XXXXXX")?;
+    let (fs_type, extra) = match fs_type {
+        "fat32" | "vfat" => ("vfat", ""),
+        "ext2" => ("ext2", ""),
+        "ext3" | "ext4" => (fs_type, ",noload"),
+        "btrfs" | "xfs" | "f2fs" => (fs_type, ",norecovery"),
+        _ => return None,
+    };
+    let options = format!("ro,nosuid,nodev,noexec,nosymfollow{extra}");
+    let tmp = gtk4::glib::mkdtemp("/run/ouvert-probe-XXXXXX")?;
     let mounted = Command::new("mount")
-        .args(["-t", "vfat", "-o", "ro,nosuid,nodev,noexec", "--", dev])
+        .args(["-t", fs_type, "-o", &options, "--", dev])
         .arg(&tmp)
         .status()
         .is_ok_and(|s| s.success());
@@ -270,7 +277,8 @@ fn inspect_esp<T>(dev: &str, read: impl FnOnce(&Path) -> Option<T>) -> Option<T>
 }
 
 pub fn has_windows_loader(dev: &str) -> Option<bool> {
-    inspect_esp(dev, |root| root.join("EFI/Microsoft/Boot/bootmgfw.efi").try_exists().ok())
+    // vfat не различает регистр. Ошибка чтения не означает отсутствие файла.
+    inspect_read_only(dev, "vfat", |root| root.join("EFI/Microsoft/Boot/bootmgfw.efi").try_exists().ok())
 }
 
 pub fn build_context(m: &DiskMap, probe: impl Fn(&str) -> Option<bool>) -> DiskContext {
@@ -285,7 +293,8 @@ pub fn build_context(m: &DiskMap, probe: impl Fn(&str) -> Option<bool>) -> DiskC
             ctx.ms_boot.insert(p.clone(), state);
         }
     }
-    ctx.esp_count = ctx.esp_paths.len();
+    // Старый ext4 с флагом esp или нечитаемый раздел не заменит рабочую ESP.
+    ctx.esp_count = ctx.ms_boot.values().filter(|s| s.is_some()).count();
     ctx
 }
 
@@ -332,14 +341,16 @@ pub fn can_delete(item: &MapItem, ctx: &DiskContext) -> (bool, &'static str) {
 }
 
 pub fn free_bytes(dev: &str) -> Option<u64> {
-    inspect_esp(dev, |root| {
-        let c_path = CString::new(root.as_os_str().as_encoded_bytes()).ok()?;
-        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statvfs(c_path.as_ptr(), &mut st) } != 0 {
-            return None;
-        }
-        st.f_bavail.checked_mul(st.f_frsize)
-    })
+    inspect_read_only(dev, "vfat", available_bytes)
+}
+
+pub fn available_bytes(root: &Path) -> Option<u64> {
+    let c_path = CString::new(root.as_os_str().as_encoded_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c_path.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    st.f_bavail.checked_mul(st.f_frsize)
 }
 
 pub fn mount_target(dev: &str) -> String {

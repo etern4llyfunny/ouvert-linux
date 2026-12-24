@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::state::{InstallState, Lang, PartMode, KB_TOGGLES, KERNEL_CHOICES, PRIMARY_KB_LAYOUTS};
+use crate::state::{InstallState, Lang, PartMode, KB_TOGGLES, PRIMARY_KB_LAYOUTS};
 use crate::sys;
 
 pub const MIB: u64 = 1024 * 1024;
@@ -27,6 +27,7 @@ const PACKAGES: &[&str] = &[
     "ouvert-keyring",
     "ouvert-updater",
     "os-prober",
+    "dosfstools",
     "kitty",
     "zsh",
     "zsh-autosuggestions",
@@ -266,6 +267,10 @@ OUVERT_USER
 }
 
 pub fn build_custom_commands(s: &InstallState) -> Vec<String> {
+    build_custom_commands_for(s, sys::is_uefi())
+}
+
+fn build_custom_commands_for(s: &InstallState, uefi: bool) -> Vec<String> {
     let mut cmds = Vec::new();
     let (console_km, layouts, opts) = resolve_keyboard(s);
     {
@@ -346,19 +351,71 @@ printf 'XKB_DEFAULT_LAYOUT={layout}\nXKB_DEFAULT_OPTIONS={opts}\n' >> /etc/envir
         "set -e\nmkdir -p /etc/waterfox/policies\ncat > /etc/waterfox/policies/policies.json <<'DDGEOF'\n{\n  \"policies\": {\n    \"AppAutoUpdate\": false,\n    \"ManualAppUpdateOnly\": true,\n    \"SearchEngines\": {\n      \"Default\": \"DuckDuckGo\"\n    }\n  }\n}\nDDGEOF\n".into(),
     );
 
-    let kernels: Vec<&str> = KERNEL_CHOICES
-        .iter()
-        .find(|(k, _, _)| *k == s.kernel)
-        .map(|(_, _, p)| p.to_vec())
-        .unwrap_or_else(|| vec!["linux-cachyos-bore"]);
-    let grub_top_level_line = if kernels.len() > 1 {
-        format!("set_grub_var GRUB_TOP_LEVEL '\"/boot/vmlinuz-{}\"'\n", kernels[0])
+    // В старом /boot могут остаться ядра без модулей в новой системе.
+    // 10_linux иначе сам выбирает первое по сортировке файлов.
+    let primary = s.kernel_packages()[0];
+    // При сбросе NVRAM сохранится запасной путь. Заполняем его только
+    // на новой ESP и никогда не заменяем чужой BOOTX64.EFI.
+    // archinstall монтирует vfat с fmask=0177,dmask=0077 без quiet,
+    // поэтому chmod (включая install -m) на ESP падает с EPERM.
+    if uefi && !s.reuses_esp() && !s.grub_removable() {
+        let esp = if s.separate_efi() { "/efi" } else { "/boot" };
+        cmds.push(format!(r#"set -e
+cd {esp}/EFI
+if [ ! -e BOOT/BOOTX64.EFI ]; then
+  mkdir -p BOOT
+  cp -- GRUB/grubx64.efi BOOT/BOOTX64.EFI
+fi
+"#));
+    }
+    let filter = if s.part_mode == PartMode::Manual && s.manual_parts.iter()
+        .any(|p| p.mountpoint.as_deref() == Some("/boot") && !p.format)
+    {
+        // Запоминаем только оставшиеся образы. Тот же фильтр нужен при
+        // последующих grub-mkconfig, когда Live уже отключена.
+        let selected = s.kernel_packages().iter().map(|p| format!("/boot/vmlinuz-{p}"))
+            .collect::<Vec<_>>().join("|");
+        include_str!("grub_preserve.sh").replace("@SELECTED@", &selected)
     } else {
         String::new()
     };
 
     cmds.push(format!(
-        "set -e\nrm -f /etc/os-release\ncat > /etc/os-release <<'OSREOF'\nNAME=\"Ouvert Linux\"\nPRETTY_NAME=\"Ouvert Linux\"\nID=ouvert\nID_LIKE=arch\nBUILD_ID=rolling\nANSI_COLOR=\"38;2;46;159;240\"\nLOGO=ouvert\nOSREOF\nset_grub_var() {{\n  k=\"$1\"; v=\"$2\"\n  if grep -q \"^${{k}}=\" /etc/default/grub; then\n    sed -i \"s|^${{k}}=.*|${{k}}=${{v}}|\" /etc/default/grub\n  elif grep -q \"^#${{k}}=\" /etc/default/grub; then\n    sed -i \"s|^#${{k}}=.*|${{k}}=${{v}}|\" /etc/default/grub\n  else\n    printf '%s=%s\\n' \"$k\" \"$v\" >> /etc/default/grub\n  fi\n}}\nset_grub_var GRUB_DISTRIBUTOR '\"Ouvert\"'\nset_grub_var GRUB_BACKGROUND '\"/usr/share/ouvert/grub-bg.png\"'\nset_grub_var GRUB_TERMINAL_OUTPUT 'console'\nset_grub_var GRUB_DISABLE_OS_PROBER 'false'\nset_grub_var GRUB_DISABLE_BOOTNEXT 'true'\n{grub_top_level_line}grub-mkconfig -o /boot/grub/grub.cfg\n"
+        r#"set -e
+rm -f /etc/os-release
+cat > /etc/os-release <<'OSREOF'
+NAME="Ouvert Linux"
+PRETTY_NAME="Ouvert Linux"
+ID=ouvert
+ID_LIKE=arch
+BUILD_ID=rolling
+ANSI_COLOR="38;2;46;159;240"
+LOGO=ouvert
+OSREOF
+set_grub_var() {{
+  k="$1"; v="$2"
+  if grep -q "^${{k}}=" /etc/default/grub; then
+    sed -i "s|^${{k}}=.*|${{k}}=${{v}}|" /etc/default/grub
+  elif grep -q "^#${{k}}=" /etc/default/grub; then
+    sed -i "s|^#${{k}}=.*|${{k}}=${{v}}|" /etc/default/grub
+  else
+    printf '%s=%s\n' "$k" "$v" >> /etc/default/grub
+  fi
+}}
+set_grub_var GRUB_DISTRIBUTOR '"Ouvert"'
+set_grub_var GRUB_BACKGROUND '"/usr/share/ouvert/grub-bg.png"'
+set_grub_var GRUB_TERMINAL_OUTPUT 'console'
+set_grub_var GRUB_DISABLE_OS_PROBER 'false'
+set_grub_var GRUB_DISABLE_BOOTNEXT 'true'
+set_grub_var GRUB_DEFAULT 0
+set_grub_var GRUB_SAVEDEFAULT false
+set_grub_var GRUB_TOP_LEVEL '"/boot/vmlinuz-{primary}"'
+if [ -f /boot/grub/grubenv ] && grub-editenv /boot/grub/grubenv list | grep -q '^next_entry='; then
+  grub-editenv /boot/grub/grubenv unset next_entry
+fi
+{filter}
+grub-mkconfig -o /boot/grub/grub.cfg
+"#
     ));
 
     if s.has_plume() && s.selected_greeter() == "lightdm-gtk-greeter" && s.profiles.len() > 1 {
@@ -384,15 +441,11 @@ fn size_val(s: &InstallState, unit: &str, value: u64) -> Value {
     })
 }
 
-fn build_disk_config(s: &InstallState) -> Value {
-    let uefi = sys::is_uefi();
+fn build_disk_config(s: &InstallState, uefi: bool) -> Value {
     let disk_path = s.disk_path().unwrap_or_default();
 
     if s.part_mode == PartMode::Manual {
-        let has_sep_esp = uefi
-            && s.manual_parts
-                .iter()
-                .any(|p| p.mountpoint.as_deref() == Some("/efi"));
+        let has_sep_esp = uefi && s.separate_efi();
         let mut out = Vec::new();
         for p in &s.manual_parts {
             let Some(ref mp) = p.mountpoint else { continue };
@@ -416,7 +469,12 @@ fn build_disk_config(s: &InstallState) -> Value {
                     } else {
                         "ext4".into()
                     };
-                    let fl = if has_sep_esp {
+                    // archinstall ищет /boot по BOOT. В GPT parted считает этот
+                    // флаг синонимом ESP. Для нового отдельного /boot выставляем
+                    // тип XBOOTLDR последним. Существующие разделы не меняем.
+                    let fl = if (has_sep_esp || !uefi) && fmt && gtk4::glib::uuid_string_is_valid(&p.parttype) {
+                        vec!["boot", "bls_boot"]
+                    } else if has_sep_esp {
                         vec!["boot"]
                     } else if uefi {
                         if fmt {
@@ -597,11 +655,6 @@ pub fn build_packages(s: &InstallState) -> Vec<String> {
 pub fn build_config(s: &InstallState) -> Value {
     let ru = s.lang == Lang::Ru;
     let (console_km, _, _) = resolve_keyboard(s);
-    let kernels: Vec<&str> = KERNEL_CHOICES
-        .iter()
-        .find(|(k, _, _)| *k == s.kernel)
-        .map(|(_, _, p)| p.to_vec())
-        .unwrap_or_else(|| vec!["linux-cachyos-bore"]);
 
     let mut custom_settings = serde_json::Map::new();
     for p in &s.profiles {
@@ -615,7 +668,6 @@ pub fn build_config(s: &InstallState) -> Value {
         .clone()
         .unwrap_or_else(|| if ru { "Europe/Moscow" } else { "UTC" }.into());
 
-    let removable = !s.reuses_esp();
     // Значение "testing" включает у archinstall ещё и multilib-testing,
     // независимо от отдельного флажка в интерфейсе.
     let mut repositories = Vec::new();
@@ -631,9 +683,9 @@ pub fn build_config(s: &InstallState) -> Value {
         "version": "4.4",
         "archinstall-language": "English",
         "hostname": if s.hostname.is_empty() { "ouvert" } else { s.hostname.as_str() },
-        "kernels": kernels,
-        "bootloader_config": {"bootloader": "Grub", "uki": false, "removable": removable},
-        "disk_config": build_disk_config(s),
+        "kernels": s.kernel_packages(),
+        "bootloader_config": {"bootloader": "Grub", "uki": false, "removable": s.grub_removable()},
+        "disk_config": build_disk_config(s, sys::is_uefi()),
         "locale_config": {
             "kb_layout": console_km,
             "sys_enc": "UTF-8",
@@ -727,6 +779,131 @@ impl ConfigFiles {
 mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
+
+    fn partition(path: &str, mp: &str, fs: &str) -> crate::state::ManualPart {
+        crate::state::ManualPart {
+            path: path.into(), size: 1024 * MIB, start: MIB,
+            raw_fs: fs.into(), cur_fs: fs.into(), parttype: uuid_v4(),
+            fs_uuid: None, part_uuid: None, mountpoint: Some(mp.into()),
+            format: false, fs: fs.into(),
+        }
+    }
+
+    #[test]
+    fn manual_boot_types_preserve_existing_partitions_and_keep_esp_separate() {
+        let mut plan = InstallState {
+            part_mode: PartMode::Manual,
+            manual_parts: vec![
+                partition("/dev/vda4", "/boot", "ext4"),
+                partition("/dev/vda6", "/efi", "fat32"),
+            ],
+            ..Default::default()
+        };
+        let boot = |p: &InstallState, uefi| {
+            build_disk_config(p, uefi)["device_modifications"][0]["partitions"][0].clone()
+        };
+        assert_eq!(boot(&plan, true)["status"], "existing");
+        assert_eq!(boot(&plan, true)["flags"], json!(["boot"]));
+        assert!(plan.reuses_esp());
+        assert!(!plan.grub_removable());
+        plan.manual_parts[0].format = true;
+        assert_eq!(boot(&plan, true)["flags"], json!(["boot", "bls_boot"]));
+        assert_eq!(boot(&plan, true)["fs_type"], "ext4");
+        plan.manual_parts.pop();
+        assert_eq!(boot(&plan, true)["flags"], json!(["boot", "esp"]));
+        assert_eq!(boot(&plan, true)["fs_type"], "fat32");
+        assert_eq!(boot(&plan, false)["flags"], json!(["boot", "bls_boot"]));
+        plan.manual_parts[0].parttype = "0x83".into();
+        assert_eq!(boot(&plan, false)["flags"], json!(["boot"]));
+    }
+
+    #[test]
+    fn register_internal_esp_even_when_formatted_and_preserve_shared_fallback() {
+        let mut plan = InstallState {
+            disk: Some(crate::state::DiskInfo {
+                path: "/dev/vda".into(), size_bytes: 40 << 30, model: "VM".into(),
+                sector_size: 512, sequence: 1, removable: false,
+            }),
+            part_mode: PartMode::Manual,
+            manual_parts: vec![partition("/dev/vda1", "/boot", "fat32")],
+            ..Default::default()
+        };
+        plan.manual_parts[0].format = true;
+        assert!(!plan.reuses_esp());
+        assert!(!plan.grub_removable());
+        let cmds = build_custom_commands_for(&plan, true);
+        let fallback = cmds.iter().find(|c| c.contains("BOOTX64.EFI")).unwrap();
+        assert!(fallback.contains("mkdir -p BOOT\n  cp -- GRUB/grubx64.efi BOOT/BOOTX64.EFI"));
+        assert!(!fallback.contains("install "));
+        assert!(std::process::Command::new("bash").args(["-n", "-c", fallback]).status().unwrap().success());
+        assert!(!build_custom_commands_for(&plan, false).join("\n").contains("BOOTX64.EFI"));
+        plan.disk.as_mut().unwrap().removable = true;
+        assert!(plan.grub_removable());
+        assert!(!build_custom_commands_for(&plan, true).join("\n").contains("BOOTX64.EFI"));
+        plan.manual_parts[0].format = false;
+        assert!(plan.reuses_esp());
+        assert!(!plan.grub_removable());
+        assert!(!build_custom_commands_for(&plan, true).join("\n").contains("BOOTX64.EFI"));
+    }
+
+    #[test]
+    fn preserved_boot_filters_only_old_images_across_grub_regeneration() {
+        let mut plan = InstallState {
+            part_mode: PartMode::Manual,
+            manual_parts: vec![partition("/dev/vda4", "/boot", "ext4")],
+            ..Default::default()
+        };
+        for (key, _, kernels) in crate::state::KERNEL_CHOICES {
+            plan.kernel = key.to_string();
+            let commands = build_custom_commands(&plan);
+            let grub = commands.iter().find(|s| s.contains("GRUB_TOP_LEVEL")).unwrap();
+            assert!(grub.contains("60-ouvert-kernels.cfg"));
+            assert!(!grub.contains("@SELECTED@"));
+            assert_eq!(grub.contains("/boot/vmlinuz-linux-lts"), kernels.contains(&"linux-lts"));
+            assert!(!grub.contains("rm -f /boot"));
+            assert!(std::process::Command::new("bash").args(["-n", "-c", grub]).status().unwrap().success());
+        }
+        plan.manual_parts[0].format = true;
+        assert!(!build_custom_commands(&plan).join("\n").contains("60-ouvert-kernels.cfg"));
+    }
+
+    #[test]
+    fn grub_filter_hides_only_unchanged_orphans_until_their_kernel_is_installed() {
+        // Все пути генератора направлены в одноразовый каталог, без chroot и mount.
+        let dir = gtk4::glib::mkdtemp(std::env::temp_dir().join("ouvert-grub-XXXXXX")).unwrap();
+        let setup = include_str!("grub_preserve.sh")
+            .replace("@SELECTED@", "/boot/vmlinuz-linux")
+            .replace("/boot/", "./boot/")
+            .replace("/etc/", "./etc/")
+            .replace("/usr/", "./usr/");
+        let script = format!(r#"
+mkdir -p boot usr/share/grub usr/lib/modules/lts
+echo 'grub_file_is_not_garbage() {{ test -f "$1"; }}' > usr/share/grub/grub-mkconfig_lib
+echo selected > boot/vmlinuz-linux
+echo previous > boot/vmlinuz-linux-lts
+{setup}
+pkgdatadir=./usr/share/grub
+. ./etc/default/grub.d/60-ouvert-kernels.cfg
+. "$pkgdatadir/grub-mkconfig_lib"
+test "$pkgdatadir" = ./usr/share/grub
+grub_file_is_not_garbage ./boot/vmlinuz-linux
+if grub_file_is_not_garbage ./boot/vmlinuz-linux-lts; then exit 2; fi
+test "$(cat boot/vmlinuz-linux-lts)" = previous
+echo linux-lts > usr/lib/modules/lts/pkgbase
+echo different > usr/lib/modules/lts/vmlinuz
+if grub_file_is_not_garbage ./boot/vmlinuz-linux-lts; then exit 3; fi
+cp boot/vmlinuz-linux-lts usr/lib/modules/lts/vmlinuz
+grub_file_is_not_garbage ./boot/vmlinuz-linux-lts
+echo updated > boot/vmlinuz-linux-lts
+grub_file_is_not_garbage ./boot/vmlinuz-linux-lts
+"#);
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-eu", "-c", &script, "./10_linux"])
+            .current_dir(&dir).env_clear().env("PATH", "/usr/bin:/bin").env("TMPDIR", ".")
+            .status().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(status.success());
+    }
 
     #[test]
     fn credentials_have_no_filename_and_expire_on_drop() {

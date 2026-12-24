@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::diskmap::{self, DiskContext, DiskMap, ItemKind, MapItem};
 use crate::i18n::tr;
-use crate::state::{DiskInfo, InstallState, Lang, PartMode};
+use crate::state::{DiskInfo, InstallState, Lang, ManualPart, PartMode};
 use crate::sys;
 
 pub const ALIGN: u64 = 1024 * 1024;
@@ -79,6 +79,82 @@ pub fn require_gate(target: &DiskInfo, lang: Lang) -> Result<(), String> {
     Ok(())
 }
 
+// Старые установщики выставляли parted boot и на отдельном ext4 /boot.
+// В GPT это даёт тип ESP. Не снимаем защиту форматирования и удаления:
+// допускаем только повторное использование проверенного Linux /boot.
+fn legacy_boot_candidate(part: &ManualPart, item: &MapItem, separate_efi: bool) -> bool {
+    separate_efi
+        && part.mountpoint.as_deref() == Some("/boot")
+        && !part.format
+        && part.cur_fs == "ext4" && part.raw_fs == "ext4" && item.fstype == "ext4"
+        && part.parttype.eq_ignore_ascii_case("c12a7328-f81f-11d2-ba4b-00a0c93ec93b")
+        && item.flags.iter().any(|f| f == "esp")
+}
+
+fn linux_boot_files(root: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(root) else { return false };
+    let mut kernel = false;
+    for entry in entries {
+        let Ok(entry) = entry else { return false };
+        let name = entry.file_name();
+        let bytes = name.as_encoded_bytes();
+        if bytes.eq_ignore_ascii_case(b"EFI") || bytes.eq_ignore_ascii_case(b"etc") {
+            return false;
+        }
+        kernel |= bytes.starts_with(b"vmlinuz-") && entry.file_type().is_ok_and(|t| t.is_file());
+    }
+    kernel && root.join("grub/grub.cfg").is_file()
+}
+
+// 10_linux ищет несколько вариантов initrd раньше штатного initramfs
+// и добавляет отдельные пункты для fallback и booster. Проверяем до
+// форматирования корня. Чужие образы не перемещаем и не удаляем.
+fn boot_conflict(root: &Path, kernels: &[&str]) -> Option<String> {
+    let conflict = |path: &str, alternate: bool| match std::fs::symlink_metadata(root.join(path)) {
+        Ok(_) if alternate => true,
+        Ok(meta) if path == "grub" => !meta.is_dir(),
+        Ok(meta) => !meta.is_file(),
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+    };
+    for path in ["grub", "grub/grub.cfg", "grub/grub.cfg.new", "grub/grubenv",
+                 "intel-ucode.img", "amd-ucode.img"] {
+        if conflict(path, false) {
+            return Some(path.into());
+        }
+    }
+    for pkg in kernels {
+        for path in [format!("vmlinuz-{pkg}"), format!("initramfs-{pkg}.img")] {
+            if conflict(&path, false) {
+                return Some(path);
+            }
+        }
+        for path in [
+            format!("initrd.img-{pkg}"), format!("initrd-{pkg}.img"),
+            format!("initrd-{pkg}.img.old"), format!("initrd-{pkg}.gz"),
+            format!("initrd-{pkg}.gz.old"), format!("initrd-{pkg}"),
+            format!("initramfs-{pkg}-fallback.img"), format!("booster-{pkg}.img"),
+        ] {
+            if conflict(&path, true) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn clean_root(root: &Path) -> Option<bool> {
+    // Btrfs может быть смонтирована на верхнем уровне вместо старого @.
+    // Не смешиваем старую ОС и её fstab с результатом новой установки.
+    for dir in ["", "@", "@root", "@rootfs", "rootfs"] {
+        for marker in ["etc/fstab", "etc/os-release", "usr/lib/os-release", "var/lib/pacman/local"] {
+            if root.join(dir).join(marker).try_exists().ok()? {
+                return Some(false);
+            }
+        }
+    }
+    Some(true)
+}
+
 /// Перечитываем и lsblk, и parted после подтверждения, не доверяя кэшу UI.
 pub fn verify_target(plan: &InstallState) -> Result<(), String> {
     let lang = plan.lang;
@@ -107,7 +183,7 @@ pub fn verify_target(plan: &InstallState) -> Result<(), String> {
     {
         return Err(tr(lang, "unsupported_table").into());
     }
-    let separate = plan.manual_parts.iter().any(|p| p.mountpoint.as_deref() == Some("/efi"));
+    let separate = uefi && plan.separate_efi();
     for part in &plan.manual_parts {
         let Some(mp) = part.mountpoint.as_deref() else { continue };
         let item = map.items.iter()
@@ -116,17 +192,44 @@ pub fn verify_target(plan: &InstallState) -> Result<(), String> {
         let esp = uefi && (mp == "/efi" || (mp == "/boot" && !separate));
         let shared = esp && mp == "/efi" && !part.format
             && ctx.ms_boot.get(&part.path) == Some(&Some(true));
-        if (!diskmap::can_format(item, &ctx).0 && !shared)
+        let legacy = legacy_boot_candidate(part, item, separate && header.table == "gpt");
+        if (!diskmap::can_format(item, &ctx).0 && !shared && !legacy)
             || !item.mounted.is_empty()
             || item.flags.iter().any(|f| matches!(f.as_str(), "bios_grub" | "msftres" | "diag" | "hidden"))
-            || (esp && !part.format && !ctx.esp_paths.contains(&part.path))
+            || (esp && !part.format && (!ctx.esp_paths.contains(&part.path) || part.cur_fs != "fat32"))
         {
             return Err(format!("{}: {}", part.path, tr(lang, "protected_partition")));
         }
-        if esp && !part.format {
-            let need = if separate { diskmap::ESP_MIN_FREE } else { 256 * ALIGN };
-            if diskmap::free_bytes(&part.path).is_none_or(|free| free < need) {
+        if part.format {
+            continue;
+        }
+        if mp == "/boot" {
+            if legacy && !Command::new("blkid").args(["-p", "-s", "TYPE", "-o", "value", "--", &part.path])
+                .output().is_ok_and(|o| o.status.success() && o.stdout == b"ext4\n")
+            {
+                return Err(format!("{}: {}", part.path, tr(lang, "protected_partition")));
+            }
+            let (free, conflict) = diskmap::inspect_read_only(&part.path, &part.cur_fs, |root| {
+                if legacy && !linux_boot_files(root) {
+                    return None;
+                }
+                Some((diskmap::available_bytes(root)?, boot_conflict(root, plan.kernel_packages())))
+            }).ok_or_else(|| format!("{}: {}", part.path, tr(lang, "boot_unverified")))?;
+            if let Some(path) = conflict {
+                return Err(format!("{}: /boot/{path}. {}", part.path, tr(lang, "boot_conflict")));
+            }
+            let need_mib = if esp || plan.kernel_packages().len() > 1 { 256 } else { 128 };
+            if free < need_mib * ALIGN {
+                return Err(format!("{}: {} {need_mib} MiB", part.path, tr(lang, "boot_space")));
+            }
+        } else if mp == "/efi" {
+            if diskmap::free_bytes(&part.path).is_none_or(|free| free < diskmap::ESP_MIN_FREE) {
                 return Err(format!("{}: {}", part.path, tr(lang, "esp_space")));
+            }
+        } else if mp == "/" {
+            let clean = diskmap::inspect_read_only(&part.path, &part.cur_fs, clean_root);
+            if clean != Some(true) {
+                return Err(format!("{}: {}", part.path, tr(lang, "existing_root")));
             }
         }
     }
@@ -386,4 +489,97 @@ pub fn delete(target: &DiskInfo, expected: &MapItem, lang: Lang) -> Result<Strin
         ));
     }
     Ok(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserved_boot_must_not_override_a_selected_initramfs_or_write_through_links() {
+        let dir = gtk4::glib::mkdtemp(std::env::temp_dir().join("ouvert-boot-XXXXXX")).unwrap();
+        let bore = &["linux-cachyos-bore"];
+        let both = &["linux-cachyos-bore", "linux-lts"];
+        for name in ["vmlinuz-linux-lts", "initramfs-linux-lts.img", "amd-ucode.img"] {
+            std::fs::write(dir.join(name), b"previous").unwrap();
+        }
+        assert_eq!(boot_conflict(&dir, both), None);
+        for name in ["initrd.img-linux-lts", "initrd-linux-lts.gz.old", "initramfs-linux-lts-fallback.img",
+                     "booster-linux-lts.img"] {
+            std::fs::write(dir.join(name), b"previous").unwrap();
+            assert_eq!(boot_conflict(&dir, bore), None);
+            assert_eq!(boot_conflict(&dir, both).as_deref(), Some(name));
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        for name in ["grub", "vmlinuz-linux-cachyos-bore", "initramfs-linux-cachyos-bore.img"] {
+            std::os::unix::fs::symlink("missing", dir.join(name)).unwrap();
+            assert_eq!(boot_conflict(&dir, bore).as_deref(), Some(name));
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn old_root_is_detected_even_under_a_btrfs_subvolume() {
+        for marker in ["etc/fstab", "usr/lib/os-release", "@/etc/fstab", "@root/var/lib/pacman/local"] {
+            let dir = gtk4::glib::mkdtemp(std::env::temp_dir().join("ouvert-root-XXXXXX")).unwrap();
+            assert_eq!(clean_root(&dir), Some(true));
+            std::fs::create_dir_all(dir.join(marker)).unwrap();
+            assert_eq!(clean_root(&dir), Some(false));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn stale_esp_flag_only_allows_preserving_verified_ext4_boot() {
+        let map = diskmap::parse_parted("BYT;\n/dev/vda:42949672960B:virtblk:512:512:gpt:VM:;\n\
+            1:1048576B:105906175B:104857600B:fat32:Windows:boot, esp;\n\
+            4:1258291200B:3221225471B:1962934272B:ext4:Boot:boot, esp;\n\
+            6:3221225472B:3821010943B:599785472B:fat32:Linux:boot, esp;\n");
+        let ctx = diskmap::build_context(&map, |path| (path == "/dev/vda6").then_some(false));
+        let item = &map.items[1];
+        assert!(!diskmap::can_format(item, &ctx).0);
+        assert!(!diskmap::can_delete(item, &ctx).0);
+        assert!(!diskmap::can_delete(&map.items[2], &ctx).0);
+        assert_eq!(ctx.esp_count, 1);
+        let mut part = ManualPart {
+            path: "/dev/vda4".into(), size: item.size, start: item.start,
+            cur_fs: "ext4".into(), raw_fs: "ext4".into(),
+            parttype: "C12A7328-F81F-11D2-BA4B-00A0C93EC93B".into(),
+            part_uuid: None, fs_uuid: None, mountpoint: Some("/boot".into()),
+            format: false, fs: "ext4".into(),
+        };
+        assert!(legacy_boot_candidate(&part, item, true));
+        assert!(!legacy_boot_candidate(&part, item, false));
+        assert!(!legacy_boot_candidate(&part, &map.items[0], true));
+        part.format = true;
+        assert!(!legacy_boot_candidate(&part, item, true));
+        part.format = false;
+        part.raw_fs = "vfat".into();
+        assert!(!legacy_boot_candidate(&part, item, true));
+        part.raw_fs = "ext4".into();
+        part.mountpoint = Some("/".into());
+        assert!(!legacy_boot_candidate(&part, item, true));
+    }
+
+    #[test]
+    fn old_boot_requires_grub_and_a_real_kernel_without_efi_or_root_files() {
+        let dir = gtk4::glib::mkdtemp(std::env::temp_dir().join("ouvert-boot-XXXXXX")).unwrap();
+        let kernel = dir.join("vmlinuz-linux-lts");
+        assert!(!linux_boot_files(&dir));
+        std::fs::write(&kernel, b"test kernel").unwrap();
+        assert!(!linux_boot_files(&dir));
+        std::fs::create_dir(dir.join("grub")).unwrap();
+        std::fs::write(dir.join("grub/grub.cfg"), b"test menu").unwrap();
+        assert!(linux_boot_files(&dir));
+        for name in ["EFI", "efi", "etc"] {
+            std::fs::create_dir(dir.join(name)).unwrap();
+            assert!(!linux_boot_files(&dir));
+            std::fs::remove_dir(dir.join(name)).unwrap();
+        }
+        std::fs::remove_file(&kernel).unwrap();
+        std::os::unix::fs::symlink("grub/grub.cfg", &kernel).unwrap();
+        assert!(!linux_boot_files(&dir));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -480,19 +480,14 @@ pub fn build_advanced(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> Page {
         let st = state.clone();
         let kern_note = kern_note.clone();
         Rc::new(move || {
-            let mut s = st.borrow_mut();
+            let s = st.borrow();
             let lang = s.lang;
-            let pkgs = KERNEL_CHOICES
-                .iter()
-                .find(|(k, _, _)| *k == s.kernel)
-                .map(|(_, _, p)| p.join(" + "))
-                .unwrap_or_else(|| "linux-cachyos-bore".into());
+            let pkgs = s.kernel_packages().join(" + ");
             kern_note.set_text(&format!(
                 "{}\n{}: {pkgs}",
                 tr(lang, "kern_note"),
                 tr(lang, "kern_pkgs")
             ));
-            s.kernel_desc = pkgs;
         })
     };
 
@@ -637,7 +632,7 @@ pub fn build_summary(state: SharedState) -> Page {
                 ),
                 (
                     tr(l, "kern_label"),
-                    if s.kernel_desc.is_empty() { ns.into() } else { s.kernel_desc.clone() },
+                    s.kernel_packages().join(" + "),
                 ),
             ];
 
@@ -686,6 +681,9 @@ const ARCHINSTALL_TAIL_HINTS: &[&str] = &[
     "Hint: To upload the log and get a shareable URL",
     "archinstall share-log",
     "/var/log/archinstall",
+    // Это конец работы archinstall. Проверка загрузки Ouvert ещё впереди.
+    "Installation completed without any errors.",
+    "You may reboot when ready.",
 ];
 
 fn clean_display_line(raw: &str) -> Option<String> {
@@ -721,6 +719,15 @@ fn clean_display_line(raw: &str) -> Option<String> {
         }
     }
     if line.is_empty() { None } else { Some(line) }
+}
+
+#[test]
+fn ui_does_not_announce_success_before_boot_checks_finish() {
+    assert!(clean_display_line("Installation completed without any errors.").is_none());
+    assert!(clean_display_line("You may reboot when ready.").is_none());
+    for text in ["[ouvert] Итоговая проверка завершена успешно.", "[ouvert] Final verification completed successfully.", "Failed to mount /efi."] {
+        assert_eq!(clean_display_line(text).as_deref(), Some(text));
+    }
 }
 
 fn strip_log_prefix(s: &str) -> &str {

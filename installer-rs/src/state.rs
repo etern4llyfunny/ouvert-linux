@@ -95,7 +95,6 @@ pub struct InstallState {
     pub kb_toggle: String,
     pub kb_desc: String,
     pub kernel: String,
-    pub kernel_desc: String,
     pub part_mode: PartMode,
     pub part_desc: String,
     pub fs: String,
@@ -133,7 +132,6 @@ impl Default for InstallState {
             kb_toggle: "grp:alt_shift_toggle".into(),
             kb_desc: "us, ru (Alt + Shift)".into(),
             kernel: "cachyos-bore".into(),
-            kernel_desc: "linux-cachyos-bore".into(),
             part_mode: PartMode::Wipe,
             part_desc: String::new(),
             fs: "ext4".into(),
@@ -166,6 +164,13 @@ impl InstallState {
         self.disk.as_ref().map(DiskInfo::display_line)
     }
 
+    /// Первый пакет задаёт основное ядро в GRUB даже при повторном использовании /boot.
+    pub fn kernel_packages(&self) -> &'static [&'static str] {
+        KERNEL_CHOICES.iter()
+            .find(|(key, _, _)| *key == self.kernel)
+            .unwrap_or(&KERNEL_CHOICES[0]).2
+    }
+
     pub fn refresh_parts(&mut self, mut parts: Vec<ManualPart>) {
         for p in &mut parts {
             if let Some(old) = self.manual_parts.iter().find(|old| p.same_partition(old)) {
@@ -177,12 +182,23 @@ impl InstallState {
         self.manual_parts = parts;
     }
 
+    pub fn separate_efi(&self) -> bool {
+        self.part_mode == PartMode::Manual
+            && self.manual_parts.iter().any(|p| p.mountpoint.as_deref() == Some("/efi"))
+    }
+
     /// На общей ESP --removable может перезаписать чужой EFI/BOOT/BOOTX64.EFI.
     pub fn reuses_esp(&self) -> bool {
         let assigned = |mount: &str| self.manual_parts.iter()
             .find(|p| p.mountpoint.as_deref() == Some(mount));
         self.part_mode == PartMode::Manual && assigned("/efi").or_else(|| assigned("/boot"))
             .is_some_and(|p| !p.format && p.cur_fs == "fat32")
+    }
+
+    /// На внутреннем диске нужен пункт GRUB в NVRAM, даже если ESP новая.
+    /// Иначе прошивка продолжит загружать Windows с первой ESP.
+    pub fn grub_removable(&self) -> bool {
+        !self.reuses_esp() && self.disk.as_ref().is_some_and(|d| d.removable)
     }
 
     pub fn has_plume(&self) -> bool {

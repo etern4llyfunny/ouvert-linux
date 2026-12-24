@@ -72,8 +72,11 @@ fn main() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(flags)
         .build();
-    app.connect_activate(move |app| build_ui(app, smoke, dump_dir.clone(), lang));
-    app.run_with_args::<&str>(&[])
+    let complete = Rc::new(Cell::new(dump_dir.is_none()));
+    let dump = dump_dir.map(|dir| (dir, complete.clone()));
+    app.connect_activate(move |app| build_ui(app, smoke, dump.clone(), lang));
+    let status = app.run_with_args::<&str>(&[]);
+    if complete.get() { status } else { glib::ExitCode::FAILURE }
 }
 
 fn load_css() {
@@ -186,7 +189,7 @@ fn read_display_monitors() -> Vec<MonitorRect> {
     out
 }
 
-fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>, lang: Lang) {
+fn build_ui(app: &Application, smoke: bool, dump_dir: Option<(String, Rc<Cell<bool>>)>, lang: Lang) {
     let preview = smoke || dump_dir.is_some();
     load_css();
 
@@ -721,8 +724,13 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>, lang: Lang
     // Патч 73.4: начальный фокус на «Далее», чтобы Enter на 1-м шаге не открывал меню логотипа
     btn_next.grab_focus();
 
-    if let Some(dir) = dump_dir {
-        let _ = std::fs::create_dir_all(&dir);
+    if let Some((dir, complete)) = dump_dir {
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            eprintln!("dump: {dir}: {e}");
+            force_close.set(true);
+            app.quit();
+            return;
+        }
         let win_c = window.clone();
         let stack_c = stack.clone();
         let pages_c = all_pages.clone();
@@ -734,74 +742,53 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>, lang: Lang
         let retries = Rc::new(Cell::new(0usize));
         glib::timeout_add_local(Duration::from_millis(120), move || {
             let s = step.get();
-            if s > 0 && s <= pages_c.len() {
-                let path = format!("{dir}/page_{:02}.png", s - 1);
-                if !save_widget_png(&win_c, &path) && retries.get() < 5 {
+            let count = pages_c.len();
+            // GTK может показать popover до первой разметки (размер ещё 0×0).
+            // Не закрываем его и не переходим дальше до сохранения кадра.
+            let saved = if s == 0 {
+                true
+            } else if s <= count {
+                save_widget_png(&win_c, &format!("{dir}/page_{:02}.png", s - 1))
+            } else {
+                let (idx, name) = if s == count + 1 { (4, "fs") } else { (0, "lang") };
+                let popup = find_first_combo_btn(pages_c[idx].root.upcast_ref())
+                    .and_then(|cb| find_first_popover(cb.upcast_ref()));
+                popup.is_some_and(|pop| {
+                    if pop.width() < 2 || pop.height() < 2
+                        || !save_widget_png(&pop, &format!("{dir}/{name}_popup.png"))
+                    {
+                        return false;
+                    }
+                    pop.popdown();
+                    true
+                })
+            };
+            if !saved {
+                if retries.get() < 10 {
                     retries.set(retries.get() + 1);
                     return glib::ControlFlow::Continue;
                 }
-                retries.set(0);
+                eprintln!("dump: failed to capture frame {s}");
             }
-            if s < pages_c.len() {
-                cur_c.set(s);
-                stack_c.set_visible_child_name(&format!("p{s}"));
-                if s == 3 || s == 4 || s == 8 || s == 10 {
-                    (pages_c[s].on_enter)();
-                }
-                upd_c();
-                step.set(s + 1);
-                glib::ControlFlow::Continue
-            } else if s == pages_c.len() {
-                // Проверяем выпадашку ФС на шаге 5 (Разметка)
-                cur_c.set(4);
-                stack_c.set_visible_child_name("p4");
-                upd_c();
-                if let Some(cb) = find_first_combo_btn(pages_c[4].root.upcast_ref()) {
-                    cb.emit_clicked();
-                }
-                step.set(s + 1);
-                glib::ControlFlow::Continue
-            } else if s == pages_c.len() + 1 {
-                if let Some(cb) = find_first_combo_btn(pages_c[4].root.upcast_ref()) {
-                    if let Some(pop) = find_first_popover(cb.upcast_ref()) {
-                        eprintln!(
-                            "fs_combo width={} -> popover visible={} size={}x{}",
-                            cb.width(),
-                            pop.is_visible(),
-                            pop.width(),
-                            pop.height()
-                        );
-                        save_widget_png(&pop, &format!("{dir}/fs_popup.png"));
-                        pop.popdown();
-                    }
-                }
-                // Проверяем выпадашку языка на шаге 1 (Welcome)
-                cur_c.set(0);
-                stack_c.set_visible_child_name("p0");
-                upd_c();
-                if let Some(cb) = find_first_combo_btn(pages_c[0].root.upcast_ref()) {
-                    cb.emit_clicked();
-                }
-                step.set(s + 1);
-                glib::ControlFlow::Continue
-            } else {
-                if let Some(cb) = find_first_combo_btn(pages_c[0].root.upcast_ref()) {
-                    if let Some(pop) = find_first_popover(cb.upcast_ref()) {
-                        eprintln!(
-                            "lang_combo width={} -> popover visible={} size={}x{}",
-                            cb.width(),
-                            pop.is_visible(),
-                            pop.width(),
-                            pop.height()
-                        );
-                        save_widget_png(&pop, &format!("{dir}/lang_popup.png"));
-                        pop.popdown();
-                    }
-                }
+            if !saved || s == count + 2 {
+                complete.set(saved);
                 fc.set(true);
                 app_c.quit();
-                glib::ControlFlow::Break
+                return glib::ControlFlow::Break;
             }
+            retries.set(0);
+            let idx = if s < count { s } else if s == count { 4 } else { 0 };
+            cur_c.set(idx);
+            stack_c.set_visible_child_name(&format!("p{idx}"));
+            if matches!(s, 3 | 4 | 8 | 10) {
+                (pages_c[idx].on_enter)();
+            }
+            upd_c();
+            if s >= count && let Some(cb) = find_first_combo_btn(pages_c[idx].root.upcast_ref()) {
+                cb.emit_clicked();
+            }
+            step.set(s + 1);
+            glib::ControlFlow::Continue
         });
     } else if smoke {
         let fc = force_close;
@@ -960,7 +947,7 @@ BYT;
         let cfg = config_gen::build_config(&s);
         assert_eq!(cfg["version"], "4.4");
         assert_eq!(cfg["timezone"], "Europe/Berlin");
-        assert_eq!(cfg["bootloader_config"]["removable"], true);
+        assert_eq!(cfg["bootloader_config"]["removable"], false);
         let cmds = cfg["custom_commands"].as_array().unwrap();
         assert!(cmds.iter().any(|c| c.as_str().unwrap().contains("XKBLAYOUT=us,ru")));
         assert!(cmds.iter().any(|c| c.as_str().unwrap().contains("KEYMAP=us")));
@@ -1011,8 +998,24 @@ BYT;
         single.kernel = "cachyos-bore".into();
         single.profiles = vec!["Plume".into()];
         let single_joined = config_gen::build_custom_commands(&single).join("\n");
-        assert!(!single_joined.contains("GRUB_TOP_LEVEL"));
+        assert!(single_joined.contains("set_grub_var GRUB_TOP_LEVEL '\"/boot/vmlinuz-linux-cachyos-bore\"'"));
         assert!(!single_joined.contains("user-session=plume"));
+    }
+
+    #[test]
+    fn primary_kernel_is_pinned_for_every_installation() {
+        for &(key, _, packages) in state::KERNEL_CHOICES {
+            let s = InstallState { kernel: key.into(), ..InstallState::default() };
+            let cfg = config_gen::build_config(&s);
+            assert_eq!(cfg["kernels"], serde_json::json!(packages));
+            let commands = config_gen::build_custom_commands(&s).join("\n");
+            let before_generate = commands.split_once("grub-mkconfig -o /boot/grub/grub.cfg").unwrap().0;
+            let pin = format!("set_grub_var GRUB_TOP_LEVEL '\"/boot/vmlinuz-{}\"'", packages[0]);
+            assert!(before_generate.lines().any(|l| l == pin));
+            assert!(before_generate.contains("set_grub_var GRUB_DEFAULT 0\n"));
+            assert!(before_generate.contains("grub-editenv /boot/grub/grubenv unset next_entry"));
+            assert!(config_gen::build_packages(&s).iter().any(|p| p == "dosfstools"));
+        }
     }
 
     #[test]
