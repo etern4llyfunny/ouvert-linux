@@ -7,15 +7,20 @@ use std::thread;
 use std::time::Duration;
 
 use crate::diskmap::{self, DiskContext, DiskMap, ItemKind, MapItem};
+use crate::i18n::tr;
+use crate::state::{DiskInfo, InstallState, Lang, PartMode};
+use crate::sys;
 
 pub const ALIGN: u64 = 1024 * 1024;
 pub const MIN_CREATE: u64 = 8 * 1024 * 1024;
 pub const SLACK: u64 = 1024 * 1024;
 
 pub fn align_range(start: u64, end: u64) -> (u64, u64) {
-    let s = start.div_ceil(ALIGN) * ALIGN;
-    let e = ((end + 1) / ALIGN) * ALIGN;
-    (s, e.saturating_sub(1))
+    let Some(s) = start.div_ceil(ALIGN).checked_mul(ALIGN) else {
+        return (1, 0);
+    };
+    let e = end.checked_add(1).map_or(u64::MAX, |n| n / ALIGN * ALIGN);
+    if e <= s { (1, 0) } else { (s, e - 1) }
 }
 
 pub fn eff_range(item: &MapItem) -> (u64, u64) {
@@ -26,50 +31,26 @@ pub fn eff_range(item: &MapItem) -> (u64, u64) {
 
 /// Разбирает «40G», «512M», «1,5G», «3.5 ГиБ», «2048» (МиБ) -> байты (Bug 37).
 pub fn parse_size(text: &str) -> Option<u64> {
-    let mut s = String::new();
-    for ch in text.trim().chars() {
-        if ch.is_whitespace() {
-            continue;
-        }
-        let c = match ch {
-            ',' => '.',
-            'к' | 'К' => 'k',
-            'м' | 'М' => 'm',
-            'г' | 'Г' => 'g',
-            'т' | 'Т' => 't',
-            'б' | 'Б' => 'b',
-            'и' | 'И' => 'i',
-            other => other.to_ascii_lowercase(),
-        };
-        s.push(c);
-    }
-    if s.is_empty() {
+    let text = text.trim();
+    let end = text.find(|ch: char| !ch.is_ascii_digit() && !matches!(ch, ',' | '.'))
+        .unwrap_or(text.len());
+    let number = text[..end].replace(',', ".");
+    let unit = text[end..].trim_start().to_lowercase();
+    let factor: u128 = match unit.as_str() {
+        "k" | "kb" | "kib" | "к" | "кб" | "киб" => 1 << 10,
+        "" | "m" | "mb" | "mib" | "м" | "мб" | "миб" => 1 << 20,
+        "g" | "gb" | "gib" | "г" | "гб" | "гиб" => 1 << 30,
+        "t" | "tb" | "tib" | "т" | "тб" | "тиб" => 1 << 40,
+        _ => return None,
+    };
+    let (whole, fraction) = number.split_once('.').unwrap_or((&number, ""));
+    if whole.is_empty() && fraction.is_empty() {
         return None;
     }
-    if s.ends_with("ib") {
-        s.truncate(s.len() - 2);
-    } else if s.ends_with('b') {
-        s.truncate(s.len() - 1);
-    }
-    let mut mult = 1024_f64.powi(2);
-    if let Some(last) = s.chars().last() {
-        let m = match last {
-            'k' => Some(1024_f64),
-            'm' => Some(1024_f64.powi(2)),
-            'g' => Some(1024_f64.powi(3)),
-            't' => Some(1024_f64.powi(4)),
-            _ => None,
-        };
-        if let Some(unit) = m {
-            mult = unit;
-            s.pop();
-        }
-    }
-    let val: f64 = s.parse().ok()?;
-    if val <= 0.0 || !val.is_finite() {
-        return None;
-    }
-    Some((val * mult) as u64)
+    let scale = 10_u128.checked_pow(fraction.len().try_into().ok()?)?;
+    let raw: u128 = format!("{whole}{fraction}").parse().ok()?;
+    let bytes = u64::try_from(raw.checked_mul(factor)? / scale).ok()?;
+    (bytes > 0).then_some(bytes)
 }
 
 fn allow_list() -> HashSet<String> {
@@ -82,48 +63,72 @@ fn allow_list() -> HashSet<String> {
         .collect()
 }
 
-pub fn write_allowed(disk: &str) -> (bool, String) {
-    if env::var("OUVERT_DISKMAP_SAMPLE").is_ok_and(|s| !s.is_empty()) {
-        return (
-            false,
-            "Включён режим стенда: данные берутся из файла, а не с диска. Запись запрещена.".into(),
-        );
+pub fn require_gate(target: &DiskInfo, lang: Lang) -> Result<(), String> {
+    if !sys::is_live_root() {
+        return Err(tr(lang, "not_live").into());
     }
-    if unsafe { libc::geteuid() } != 0 {
-        return (false, "Для изменения разделов нужны права root.".into());
+    let allowed = allow_list();
+    if !allowed.is_empty() && !allowed.contains(&target.path) {
+        return Err(format!("{}: OUVERT_PARTOPS_ALLOW", target.path));
     }
-    let allow = allow_list();
-    if !allow.is_empty() {
-        if allow.contains(disk) {
-            return (true, String::new());
-        }
-        return (
-            false,
-            format!("Устройство {disk} не входит в список разрешённых для отладки (OUVERT_PARTOPS_ALLOW)."),
-        );
+    if !std::fs::symlink_metadata(&target.path).is_ok_and(|m| m.file_type().is_block_device())
+        || !sys::list_disks().contains(target)
+    {
+        return Err(tr(lang, "disk_changed").into());
     }
-    if !Path::new("/run/archiso").exists() {
-        return (
-            false,
-            "Изменять разделы можно только при загрузке с диска Ouvert Linux, а не из установленной системы.".into(),
-        );
-    }
-    (true, String::new())
+    Ok(())
 }
 
-fn require_gate(disk: &str) -> Result<(), String> {
-    let (ok, why) = write_allowed(disk);
-    if !ok {
-        return Err(why);
+/// Перечитываем и lsblk, и parted после подтверждения, не доверяя кэшу UI.
+pub fn verify_target(plan: &InstallState) -> Result<(), String> {
+    let lang = plan.lang;
+    let disk = plan.disk.as_ref().ok_or_else(|| tr(lang, "err_no_disk").to_string())?;
+    require_gate(disk, lang)?;
+    if diskmap::mnt_busy() {
+        return Err(tr(lang, "mnt_busy").into());
     }
-    let meta = std::fs::metadata(disk).map_err(|_| format!("Устройство {disk} не найдено."))?;
-    if !meta.file_type().is_block_device() {
-        return Err(format!("{disk} — не блочное устройство."));
+    if plan.part_mode == PartMode::Wipe {
+        return Ok(());
     }
-    let ends_digit = disk.chars().last().is_some_and(|c| c.is_ascii_digit());
-    let is_loop = disk.contains("loop") && disk.trim_end_matches(|c: char| c.is_ascii_digit()).ends_with("loop");
-    if ends_digit && !is_loop && !disk.contains("nvme") && !disk.contains("mmcblk") {
-        return Err(format!("{disk} похоже на раздел, а не на диск."));
+    let parts = sys::list_partitions(&disk.path);
+    let (map, ctx) = fresh(&disk.path)?;
+    let Some(header) = &map.disk else { return Err(tr(lang, "warn_no_probe").into()) };
+    if header.path != disk.path || header.size != disk.size_bytes
+        || header.logical_sector != disk.sector_size
+        || parts.len() != plan.manual_parts.len()
+        || !plan.manual_parts.iter().all(|p| parts.iter().any(|q| p.same_partition(q)))
+    {
+        return Err(tr(lang, "disk_changed").into());
+    }
+    let uefi = sys::is_uefi();
+    if !matches!(header.table.as_str(), "gpt" | "msdos")
+        || (!uefi && header.table == "gpt"
+            && !map.items.iter().any(|p| p.flags.iter().any(|f| f == "bios_grub")))
+    {
+        return Err(tr(lang, "unsupported_table").into());
+    }
+    let separate = plan.manual_parts.iter().any(|p| p.mountpoint.as_deref() == Some("/efi"));
+    for part in &plan.manual_parts {
+        let Some(mp) = part.mountpoint.as_deref() else { continue };
+        let item = map.items.iter()
+            .find(|i| i.path.as_ref() == Some(&part.path) && i.start == part.start && i.size == part.size)
+            .ok_or_else(|| tr(lang, "disk_changed").to_string())?;
+        let esp = uefi && (mp == "/efi" || (mp == "/boot" && !separate));
+        let shared = esp && mp == "/efi" && !part.format
+            && ctx.ms_boot.get(&part.path) == Some(&Some(true));
+        if (!diskmap::can_format(item, &ctx).0 && !shared)
+            || !item.mounted.is_empty()
+            || item.flags.iter().any(|f| matches!(f.as_str(), "bios_grub" | "msftres" | "diag" | "hidden"))
+            || (esp && !part.format && !ctx.esp_paths.contains(&part.path))
+        {
+            return Err(format!("{}: {}", part.path, tr(lang, "protected_partition")));
+        }
+        if esp && !part.format {
+            let need = if separate { diskmap::ESP_MIN_FREE } else { 256 * ALIGN };
+            if diskmap::free_bytes(&part.path).is_none_or(|free| free < need) {
+                return Err(format!("{}: {}", part.path, tr(lang, "esp_space")));
+            }
+        }
     }
     Ok(())
 }
@@ -199,8 +204,12 @@ fn part_arg(table: &str, fs_key: &str, want_esp: bool) -> &'static str {
     }
 }
 
-pub fn create(disk: &str, start: u64, end: u64, fs: Option<&str>) -> Result<String, String> {
-    require_gate(disk)?;
+pub fn create(target: &DiskInfo, start: u64, end: u64, fs: Option<&str>, lang: Lang) -> Result<String, String> {
+    require_gate(target, lang)?;
+    let disk = target.path.as_str();
+    if end >= target.size_bytes || start > end {
+        return Err(tr(lang, "disk_changed").into());
+    }
     let fs_key = fs.unwrap_or("").trim().to_ascii_lowercase();
     let mkfs_cmd: Option<&[&str]> = if fs_key.is_empty() {
         None
@@ -250,7 +259,10 @@ pub fn create(disk: &str, start: u64, end: u64, fs: Option<&str>) -> Result<Stri
         .map(|d| d.table.as_str())
         .unwrap_or("");
     let t_low = table.to_ascii_lowercase();
-    let want_esp = diskmap::is_fat(&fs_key) && t_low != "msdos" && t_low != "mbr";
+    if !matches!(t_low.as_str(), "gpt" | "msdos" | "mbr") {
+        return Err(tr(lang, "unsupported_table").into());
+    }
+    let want_esp = diskmap::is_fat(&fs_key) && t_low == "gpt";
     let parg = part_arg(table, &fs_key, want_esp);
     let sb = format!("{s}B");
     let eb = format!("{e}B");
@@ -273,7 +285,8 @@ pub fn create(disk: &str, start: u64, end: u64, fs: Option<&str>) -> Result<Stri
     let path = after
         .items
         .iter()
-        .find(|i| i.kind == ItemKind::Part && i.number == Some(number))
+        .find(|i| i.kind == ItemKind::Part && i.number == Some(number)
+            && i.start == s && i.end == e && i.mounted.is_empty())
         .and_then(|i| i.path.clone())
         .ok_or_else(|| "Не найден путь нового раздела.".to_string())?;
 
@@ -293,6 +306,12 @@ pub fn create(disk: &str, start: u64, end: u64, fs: Option<&str>) -> Result<Stri
     }
 
     if let Some(mkfs) = mkfs_cmd {
+        require_gate(target, lang)?;
+        if !sys::list_partitions(disk).iter().any(|p| {
+            p.path == path && p.start == s && p.size == e - s + 1
+        }) {
+            return Err(tr(lang, "disk_changed").into());
+        }
         let mut args: Vec<&str> = mkfs.to_vec();
         args.push(&path);
         run_op(&args, &format!("Создание файловой системы {fs_key}"))?;
@@ -302,14 +321,19 @@ pub fn create(disk: &str, start: u64, end: u64, fs: Option<&str>) -> Result<Stri
     Ok(path)
 }
 
-pub fn mklabel(disk: &str, table: &str) -> Result<String, String> {
-    require_gate(disk)?;
+pub fn mklabel(target: &DiskInfo, table: &str, whole_fs: &str, lang: Lang) -> Result<String, String> {
+    require_gate(target, lang)?;
+    let disk = target.path.as_str();
     if table != "gpt" && table != "msdos" {
         return Err(format!("Неизвестный тип таблицы разделов: {table}."));
     }
     let m = diskmap::read_disk(disk);
-    let cur = m.disk.as_ref().map(|d| d.table.as_str()).unwrap_or("");
-    if !cur.is_empty() && cur != "unknown" && cur != "loop" {
+    let cur = m.disk.as_ref().filter(|d| d.path == disk && d.size == target.size_bytes)
+        .map(|d| d.table.as_str()).ok_or_else(|| tr(lang, "disk_changed").to_string())?;
+    let expected = if whole_fs.is_empty() { "unknown" } else { "loop" };
+    let same_fs = whole_fs.is_empty() || m.items.iter()
+        .any(|p| p.kind == ItemKind::Part && p.fstype == whole_fs);
+    if cur != expected || !same_fs || !sys::list_partitions(disk).is_empty() {
         return Err(format!(
             "На {disk} уже есть таблица разделов ({cur}). Создание новой стёрло бы все разделы — операция отменена."
         ));
@@ -322,8 +346,10 @@ pub fn mklabel(disk: &str, table: &str) -> Result<String, String> {
     Ok(format!("{disk}: создана таблица разделов {table}."))
 }
 
-pub fn delete(disk: &str, number: u32) -> Result<String, String> {
-    require_gate(disk)?;
+pub fn delete(target: &DiskInfo, expected: &MapItem, lang: Lang) -> Result<String, String> {
+    require_gate(target, lang)?;
+    let disk = target.path.as_str();
+    let number = expected.number.ok_or_else(|| tr(lang, "disk_changed").to_string())?;
     let (m, ctx) = fresh(disk)?;
     let item = m
         .items
@@ -332,6 +358,9 @@ pub fn delete(disk: &str, number: u32) -> Result<String, String> {
         .ok_or_else(|| {
             format!("Раздела №{number} на диске больше нет — таблица изменилась. Обнови карту диска.")
         })?;
+    if item != expected {
+        return Err(tr(lang, "disk_changed").into());
+    }
     let (ok, why) = diskmap::can_delete(item, &ctx);
     if !ok {
         return Err(format!("Этот раздел удалять нельзя: {why}."));

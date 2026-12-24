@@ -34,7 +34,17 @@ struct LsblkDev {
     #[serde(default)]
     fsver: Option<String>,
     #[serde(default)]
-    parttypename: Option<String>,
+    parttype: Option<String>,
+    #[serde(default)]
+    partuuid: Option<String>,
+    #[serde(default)]
+    uuid: Option<String>,
+    #[serde(rename = "disk-seq", default)]
+    disk_seq: Option<u64>,
+    #[serde(default)]
+    ro: Option<bool>,
+    #[serde(default)]
+    mountpoints: Option<Vec<Option<String>>>,
     #[serde(rename = "log-sec", default)]
     log_sec: Option<u64>,
     #[serde(default)]
@@ -43,6 +53,13 @@ struct LsblkDev {
 
 pub fn is_uefi() -> bool {
     Path::new("/sys/firmware/efi").exists()
+}
+
+pub fn is_live_root() -> bool {
+    Path::new("/run/archiso").is_dir()
+        && !std::env::args_os().any(|a| a == "--smoke-test" || a == "--dump-screenshots")
+        && unsafe { libc::geteuid() } == 0
+        && std::env::var_os("OUVERT_DISKMAP_SAMPLE").is_none_or(|s| s.is_empty())
 }
 
 pub fn has_nvidia_gpu_in(pci_devices_dir: &Path) -> bool {
@@ -71,17 +88,9 @@ pub fn has_nvidia_gpu() -> bool {
     has_nvidia_gpu_in(Path::new("/sys/bus/pci/devices"))
 }
 
-pub fn has_iwctl() -> bool {
-    Command::new("sh")
-        .args(["-c", "command -v iwctl >/dev/null 2>&1"])
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-/// Читает список физических дисков через `lsblk -J` (pages.py DiskPage._list_disks).
-pub fn list_disks() -> Vec<DiskInfo> {
+fn disk_tree() -> Vec<LsblkDev> {
     let Ok(out) = Command::new("lsblk")
-        .args(["-J", "-d", "-b", "-o", "NAME,SIZE,MODEL,TYPE,PATH,RM"])
+        .args(["-J", "-b", "-o", "NAME,SIZE,MODEL,TYPE,PATH,RM,RO,MOUNTPOINTS,DISK-SEQ,LOG-SEC"])
         .output()
     else {
         return Vec::new();
@@ -89,40 +98,42 @@ pub fn list_disks() -> Vec<DiskInfo> {
     if !out.status.success() {
         return Vec::new();
     }
-    let Ok(parsed) = serde_json::from_slice::<LsblkOut>(&out.stdout) else {
-        return Vec::new();
-    };
-    parsed
-        .blockdevices
-        .into_iter()
-        .filter(|d| {
-            d.dev_type == "disk"
-                && !d.name.starts_with("zram")
-                && !d.name.starts_with("fd")
-                && d.size.unwrap_or(0) > 0
-        })
-        .map(|d| DiskInfo {
-            path: d.path,
-            size_bytes: d.size.unwrap_or(0),
-            model: d.model.unwrap_or_default().trim().to_string(),
-            removable: d.rm,
-        })
-        .collect()
+    serde_json::from_slice::<LsblkOut>(&out.stdout)
+        .map(|p| p.blockdevices)
+        .unwrap_or_default()
 }
 
-pub fn detect_sector_size(disk: &str) -> u64 {
-    let Ok(out) = Command::new("lsblk")
-        .args(["-J", "-d", "-b", "-o", "PATH,LOG-SEC", disk])
-        .output()
-    else {
-        return 512;
-    };
-    serde_json::from_slice::<LsblkOut>(&out.stdout)
-        .ok()
-        .and_then(|p| p.blockdevices.into_iter().next())
-        .and_then(|d| d.log_sec)
-        .filter(|&s| s > 0)
-        .unwrap_or(512)
+impl LsblkDev {
+    fn idle(&self) -> bool {
+        self.ro == Some(false)
+            && self.mountpoints.as_ref().is_some_and(|mounts| {
+                mounts.iter().flatten().all(|m| m.is_empty())
+            })
+            // Вложенные dm-crypt, LVM и RAID тоже означают занятое устройство.
+            && self.children.iter().all(|d| d.dev_type == "part" && d.idle())
+    }
+
+    fn target(&self) -> Option<DiskInfo> {
+        if self.dev_type != "disk" || self.name.starts_with("zram")
+            || self.name.starts_with("fd") || self.path != format!("/dev/{}", self.name)
+            || self.size? == 0 || !self.idle() || !matches!(self.log_sec?, 512 | 4096)
+        {
+            return None;
+        }
+        Some(DiskInfo {
+            path: self.path.clone(),
+            size_bytes: self.size?,
+            model: self.model.as_deref().unwrap_or_default().trim().to_string(),
+            removable: self.rm,
+            sector_size: self.log_sec?,
+            sequence: self.disk_seq?,
+        })
+    }
+}
+
+/// Не предлагаем смонтированные диски (включая сам Live-носитель).
+pub fn list_disks() -> Vec<DiskInfo> {
+    disk_tree().iter().filter_map(LsblkDev::target).collect()
 }
 
 pub fn map_lsblk_fs(fstype: &str, fsver: &str) -> String {
@@ -159,7 +170,7 @@ pub fn list_partitions(disk: &str) -> Vec<ManualPart> {
             "-J",
             "-b",
             "-o",
-            "PATH,SIZE,START,FSTYPE,FSVER,TYPE,PARTTYPENAME",
+            "NAME,PATH,SIZE,START,FSTYPE,FSVER,TYPE,PARTTYPE,PARTUUID,UUID",
             disk,
         ])
         .output()
@@ -169,35 +180,41 @@ pub fn list_partitions(disk: &str) -> Vec<ManualPart> {
     let Ok(parsed) = serde_json::from_slice::<LsblkOut>(&out.stdout) else {
         return Vec::new();
     };
-    let mut parts = Vec::new();
-    fn walk(nodes: &[LsblkDev], out: &mut Vec<ManualPart>) {
-        for n in nodes {
-            if n.dev_type == "part" {
-                let raw = n.fstype.as_deref().unwrap_or("").trim().to_string();
-                let ver = n.fsver.as_deref().unwrap_or("");
-                out.push(ManualPart {
-                    path: n.path.clone(),
-                    size: n.size.unwrap_or(0),
-                    start: n.start.unwrap_or(0) * 512,
-                    cur_fs: map_lsblk_fs(&raw, ver),
-                    raw_fs: raw,
-                    parttype: n.parttypename.as_deref().unwrap_or("").trim().to_string(),
-                    mountpoint: None,
-                    format: false,
-                    fs: "ext4".into(),
-                });
-            }
-            walk(&n.children, out);
-        }
+    let [root] = parsed.blockdevices.as_slice() else { return Vec::new() };
+    if !out.status.success() || root.path != disk {
+        return Vec::new();
     }
-    walk(&parsed.blockdevices, &mut parts);
-    parts
+    root.children.iter().filter(|n| n.dev_type == "part").filter_map(|n| {
+        let raw = n.fstype.as_deref().unwrap_or("").trim().to_string();
+        Some(ManualPart {
+            path: n.path.clone(),
+            size: n.size?,
+            start: n.start?.checked_mul(512)?,
+            cur_fs: map_lsblk_fs(&raw, n.fsver.as_deref().unwrap_or("")),
+            raw_fs: raw,
+            parttype: n.parttype.clone().unwrap_or_default(),
+            part_uuid: n.partuuid.clone(),
+            fs_uuid: n.uuid.clone(),
+            mountpoint: None,
+            format: false,
+            fs: "ext4".into(),
+        })
+    }).collect()
 }
 
-/// Проверка одного URL для NetworkPage (4 попытки с паузой 400 мс управляются страницей).
-pub fn probe_url(url: &str) -> bool {
+pub fn network_available() -> bool {
+    [
+        "https://geo.mirror.pkgbuild.com/core/os/x86_64/core.db",
+        "https://archlinux.org/",
+        "https://github.com/",
+    ].iter().any(|url| probe_url(url))
+}
+
+fn probe_url(url: &str) -> bool {
     Command::new("curl")
-        .args(["-sI", "--connect-timeout", "3", "--max-time", "4", url])
+        .args(["-q", "--head", "--silent", "--fail", "--location",
+            "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "4",
+            "--output", "/dev/null", "--connect-timeout", "3", "--max-time", "5", url])
         .status()
         .is_ok_and(|s| s.success())
 }
@@ -251,63 +268,6 @@ pub fn strip_ansi(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-pub fn iwctl_devices() -> Vec<String> {
-    let Ok(out) = Command::new("iwctl").args(["device", "list"]).output() else {
-        return Vec::new();
-    };
-    let clean = strip_ansi(&String::from_utf8_lossy(&out.stdout));
-    clean
-        .lines()
-        .filter_map(|line| {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 3 && line.contains("station") {
-                Some(parts[0].to_string())
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
-pub fn iwctl_scan(dev: &str) {
-    let _ = Command::new("iwctl")
-        .args(["station", dev, "scan"])
-        .output();
-}
-
-pub fn iwctl_networks(dev: &str) -> Vec<String> {
-    let Ok(out) = Command::new("iwctl")
-        .args(["station", dev, "get-networks"])
-        .output()
-    else {
-        return Vec::new();
-    };
-    let clean = strip_ansi(&String::from_utf8_lossy(&out.stdout));
-    let mut seen = HashSet::new();
-    let mut ssids = Vec::new();
-    for raw in clean.lines() {
-        let line = raw.trim().trim_start_matches('>').trim();
-        if line.is_empty()
-            || line.starts_with("Available networks")
-            || line.starts_with("Network name")
-            || line.starts_with("---")
-        {
-            continue;
-        }
-        // SSID отделён от типа защиты двумя и более пробелами
-        let ssid = line
-            .split("  ")
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        if !ssid.is_empty() && seen.insert(ssid.clone()) {
-            ssids.push(ssid);
-        }
-    }
-    ssids
 }
 
 /// Карта часовых поясов `Регион -> [Город]` (включая двухсегментные вроде `Argentina/Buenos_Aires`).

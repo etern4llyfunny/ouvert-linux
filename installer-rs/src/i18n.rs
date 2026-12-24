@@ -51,6 +51,18 @@ pub fn tr<'a>(lang: Lang, key: &'a str) -> &'a str {
         "net_pass" => ("Пароль сети", "Network password"),
         "net_connect" => ("Подключиться", "Connect"),
         "net_connecting" => ("Подключение…", "Connecting…"),
+        "net_connect_failed" => (
+            "Не удалось подключиться к Wi-Fi. Проверьте пароль и выбранную сеть.",
+            "Wi-Fi connection failed. Check the password and the selected network.",
+        ),
+        "net_no_networks" => (
+            "Открытые сети и сети с паролем не найдены. Повторите сканирование.",
+            "No open or personal Wi-Fi networks found. Try scanning again.",
+        ),
+        "wifi_transfer_failed" => (
+            "Не удалось перенести Wi-Fi. Подключитесь заново после перезагрузки.",
+            "Wi-Fi settings could not be transferred. Reconnect after reboot.",
+        ),
         "net_host_only" => (
             "Wi-Fi доступен только при запуске с ISO.",
             "Wi-Fi is only available when running from the ISO.",
@@ -153,8 +165,8 @@ pub fn tr<'a>(lang: Lang, key: &'a str) -> &'a str {
         ),
         "pe_mklabel_btn" => ("Создать таблицу разделов", "Create partition table"),
         "pe_hint_nolabel" => (
-            "Диск пустой: на нём нет даже таблицы разделов.\nЕё надо создать один раз, после этого можно будет добавлять разделы.",
-            "The disk is blank: it has no partition table at all.\nCreate it once, then you can add partitions.",
+            "На диске не распознана таблица разделов.\nЕё надо создать один раз, после этого можно будет добавлять разделы.",
+            "No partition table was recognized on the disk.\nCreate it once, then you can add partitions.",
         ),
         "pe_hint_empty" => (
             "Таблица разделов есть, разделов пока нет.\nВыберите строку со свободным местом и нажмите «Создать раздел».",
@@ -282,8 +294,14 @@ pub fn tr<'a>(lang: Lang, key: &'a str) -> &'a str {
         "tz_label" => ("Часовой пояс", "Timezone"),
         "gfx_label" => ("Видеодрайвер", "GPU driver"),
         "repos_label" => ("Доп. репозитории", "Extra repos"),
+        "plume_repo" => ("plume (Rust, без подписей)", "plume (Rust, unsigned)"),
         "not_set" => ("не задано", "not set"),
 
+        "disk_changed" => (
+            "Диск занят, отключён или разметка изменилась. Обновите список и проверьте выбор.",
+            "The disk is busy, disconnected, or its layout changed. Refresh the list and check your selection.",
+        ),
+        "unsupported_table" => ("Нужна таблица разделов GPT или MBR.", "A GPT or MBR partition table is required."),
         "err_no_disk" => ("Выберите диск для установки.", "Select a disk to install to."),
         "err_no_desktop" => (
             "Выберите хотя бы одно рабочее окружение или оконный менеджер.",
@@ -312,6 +330,32 @@ pub fn tr<'a>(lang: Lang, key: &'a str) -> &'a str {
             "Одна точка монтирования назначена дважды.",
             "The same mountpoint is assigned twice.",
         ),
+        "uefi_fat32" => (
+            "Для UEFI выберите FAT32 для /boot или назначьте отдельный EFI-раздел FAT32 на /efi.",
+            "UEFI needs a FAT32 /boot or a separate FAT32 EFI partition mounted at /efi.",
+        ),
+        "home_invalid" => (
+            "Для /home нужна файловая система Linux, например ext4 или btrfs.",
+            "/home needs a Linux filesystem such as ext4 or btrfs.",
+        ),
+        "swap_invalid" => (
+            "Для подкачки выберите swap-раздел или разрешите форматирование.",
+            "Choose a swap partition or allow formatting to use this partition for swap.",
+        ),
+        "root_small" => ("Для корня нужно хотя бы 8 ГиБ.", "Root requires at least 8 GiB."),
+        "boot_small" => ("Для /boot нужно хотя бы 256 МиБ.", "/boot requires at least 256 MiB."),
+        "esp_space" => (
+            "Не удалось подтвердить, что на EFI-разделе достаточно свободного места.",
+            "Could not confirm enough free space on the EFI partition.",
+        ),
+        "protected_partition" => (
+            "Назначение может повредить защищённый раздел. Для общей ESP используйте /efi без форматирования.",
+            "This assignment may damage a protected partition. Use /efi without formatting for a shared ESP.",
+        ),
+        "mnt_busy" => (
+            "В /mnt уже смонтирована другая система. Проверьте её перед установкой.",
+            "Another system is mounted under /mnt. Check it before installing.",
+        ),
         "err_disk_small" => (
             "Диск слишком мал: нужно минимум ~10 GiB.",
             "Disk is too small: about 10 GiB minimum is needed.",
@@ -323,12 +367,12 @@ pub fn tr<'a>(lang: Lang, key: &'a str) -> &'a str {
         "err_luks_empty" => ("Введите пароль шифрования.", "Enter the encryption password."),
         "err_luks_pass" => ("Пароли шифрования не совпадают.", "Encryption passwords do not match."),
         "warn_no_probe" => (
-            "Проверить разделы Windows не удалось — защита от их форматирования сейчас не работает.",
-            "Could not inspect the Windows partitions — protection against formatting them is inactive.",
+            "Не удалось проверить таблицу разделов. Запись заблокирована. Обновите список.",
+            "Could not read the partition table. Writing is blocked. Refresh the list.",
         ),
         "not_live" => (
-            "Установка запускается только с загрузочного ISO.\nКонфиги записаны в /tmp/ouvert для проверки.",
-            "Installation only runs from the live ISO.\nConfigs written to /tmp/ouvert for review.",
+            "Действие доступно только в Live-системе Ouvert с правами root.",
+            "This action is only available as root in the Ouvert live system.",
         ),
 
         // --- установка и питание ---
@@ -339,13 +383,14 @@ pub fn tr<'a>(lang: Lang, key: &'a str) -> &'a str {
         ),
         "progress_elapsed" => ("Время установки", "Installation time"),
         "progress_done" => ("Готово! Установка завершена.", "Done! Installation complete."),
-        "progress_fail" => (
-            "Установка не удалась. Частая причина — пропал интернет.\nПерезагрузите компьютер и запустите установку заново. Лог: /tmp/ouvert/install.log",
-            "Installation failed. A common cause is a lost internet connection.\nReboot and start the installation again. Log: /tmp/ouvert/install.log",
-        ),
+        "worker_stopped" => ("Процесс установки прервался.", "The installation process was interrupted."),
+        "log_failed" => ("Не удалось создать журнал.", "Could not create the log."),
+        "exit_code" => ("код возврата", "exit code"),
+        "progress_fail" => ("Установка не удалась.", "Installation failed."),
+        "progress_log" => ("Журнал в Live-системе", "Live system log"),
         "progress_fail_verify" => (
-            "Установка не прошла итоговую проверку. Не перезагружайтесь вслепую — проверьте лог: /var/log/ouvert-install.log",
-            "Installation failed post-install verification. Check the log before rebooting: /var/log/ouvert-install.log",
+            "Установка не прошла итоговую проверку.",
+            "Installation failed post-install verification.",
         ),
         "reboot" => ("Перезагрузить", "Reboot"),
         "power_tip" => (
@@ -360,6 +405,10 @@ pub fn tr<'a>(lang: Lang, key: &'a str) -> &'a str {
         "power_anyway" => ("Всё равно прервать", "Interrupt anyway"),
         "wipe_yes" => ("Стереть и установить", "Erase and install"),
         "fmt_yes" => ("Форматировать и установить", "Format and install"),
+        "manual_confirm" => (
+            "Установка запишет системные файлы и загрузчик на выбранные разделы. Файлы с теми же именами могут быть заменены. Продолжить?",
+            "The installer will write system files and a bootloader to the selected partitions. Existing files with the same names may be replaced. Continue?",
+        ),
         "saver" => ("Заставка", "Screensaver"),
 
         "stage_prepare" => ("Подготовка…", "Preparing…"),

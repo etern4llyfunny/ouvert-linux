@@ -1,11 +1,7 @@
 use std::cell::Cell;
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::rc::Rc;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,7 +14,7 @@ use gtk4::{
 
 use crate::i18n::tr;
 use crate::pages::{form_label, page_shell, Page};
-use crate::postcheck;
+use crate::install::Installation;
 use crate::state::{
     InstallState, Lang, SharedState, BROWSERS, DESKTOP_ENVIRONMENTS, EDITORS, GFX_DRIVERS,
     KERNEL_CHOICES, WINDOW_MANAGERS,
@@ -548,7 +544,11 @@ pub fn build_advanced(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> Page {
 pub fn build_summary(state: SharedState) -> Page {
     let (root, title, body) = page_shell();
     let list = GtkBox::new(Orientation::Vertical, 6);
-    body.append(&list);
+    let scroll = ScrolledWindow::new();
+    scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    scroll.set_vexpand(true);
+    scroll.set_child(Some(&list));
+    body.append(&scroll);
 
     let fill: Rc<dyn Fn()> = {
         let state = state.clone();
@@ -572,10 +572,14 @@ pub fn build_summary(state: SharedState) -> Page {
                 sw.push("protonup-qt");
             }
             let sw_str = if sw.is_empty() { "—".into() } else { sw.join(", ") };
-            let repos_str = if s.repos.is_empty() {
+            let mut repos = s.repos.clone();
+            if s.has_plume() {
+                repos.push(tr(l, "plume_repo").into());
+            }
+            let repos_str = if repos.is_empty() {
                 "—".into()
             } else {
-                s.repos.join(", ")
+                repos.join(", ")
             };
 
             let prof_names = s.profile_names();
@@ -621,7 +625,7 @@ pub fn build_summary(state: SharedState) -> Page {
                 (tr(l, "repos_label"), repos_str),
                 (
                     tr(l, "disk_label"),
-                    s.disk_desc.clone().unwrap_or_else(|| ns.into()),
+                    s.disk_desc().unwrap_or_else(|| ns.into()),
                 ),
                 (
                     tr(l, "part_label"),
@@ -671,7 +675,7 @@ pub fn build_summary(state: SharedState) -> Page {
 
 pub struct ProgressHandle {
     pub page: Page,
-    pub start_install: Rc<dyn Fn(PathBuf, PathBuf)>,
+    pub start_install: Rc<dyn Fn(Installation)>,
     pub is_running: Rc<dyn Fn() -> bool>,
     pub log_view: TextView,
 }
@@ -830,36 +834,10 @@ fn detect_stage(plain: &str, lang: Lang) -> Option<String> {
     None
 }
 
-fn persist_install_log() {
-    let src = Path::new("/tmp/ouvert/install.log");
-    if !src.is_file() {
-        return;
-    }
-    let Ok(mounts) = fs::read_to_string("/proc/mounts") else {
-        return;
-    };
-    let mnt_mounted = mounts
-        .lines()
-        .any(|l| l.split_whitespace().nth(1) == Some("/mnt"));
-    if !mnt_mounted {
-        return;
-    }
-    let dst = Path::new("/mnt/var/log/ouvert-install.log");
-    if let Some(parent) = dst.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if fs::copy(src, dst).is_ok() {
-        let _ = fs::set_permissions(dst, fs::Permissions::from_mode(0o600));
-    }
-}
-
 enum StreamEvent {
     Stage(&'static str),
     Chunk(String),
-    Done {
-        ok: bool,
-        verify_err: Option<String>,
-    },
+    Done(Result<(), String>),
 }
 
 pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressHandle {
@@ -930,9 +908,8 @@ pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressH
     root.append(&reboot_btn);
 
     let running = Rc::new(Cell::new(false));
-    let child_arc: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
 
-    let start_install: Rc<dyn Fn(PathBuf, PathBuf)> = {
+    let start_install: Rc<dyn Fn(Installation)> = {
         let state = state.clone();
         let elapsed_lbl = elapsed_lbl.clone();
         let status = status.clone();
@@ -942,18 +919,9 @@ pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressH
         let log_scroll = log_scroll.clone();
         let reboot_btn = reboot_btn.clone();
         let running = running.clone();
-        let child_arc = child_arc.clone();
-
-        Rc::new(move |cfg_path: PathBuf, creds_path: PathBuf| {
-            let (lang, sel_kernels, sel_gfx) = {
-                let s = state.borrow();
-                let ks: Vec<String> = KERNEL_CHOICES
-                    .iter()
-                    .find(|(k, _, _)| *k == s.kernel)
-                    .map(|(_, _, p)| p.iter().map(|x| (*x).to_string()).collect())
-                    .unwrap_or_else(|| vec!["linux-cachyos-bore".into()]);
-                (s.lang, ks, s.gfx.clone())
-            };
+        Rc::new(move |session: Installation| {
+            let lang = state.borrow().lang;
+            let log_path = session.log_path.clone();
             status.set_text(tr(lang, "progress_running"));
             stage.set_text(tr(lang, "stage_prepare"));
             stage.set_visible(true);
@@ -979,111 +947,13 @@ pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressH
                 glib::ControlFlow::Continue
             });
 
-            let _ = fs::create_dir_all("/tmp/ouvert");
-            let _ = fs::set_permissions("/tmp/ouvert", fs::Permissions::from_mode(0o700));
-            let mut logfile = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open("/tmp/ouvert/install.log")
-                .ok();
-            if logfile.is_some() {
-                let _ = fs::set_permissions(
-                    "/tmp/ouvert/install.log",
-                    fs::Permissions::from_mode(0o600),
-                );
-            }
-
             let (tx, rx) = mpsc::channel::<StreamEvent>();
-            let child_slot = child_arc.clone();
             thread::spawn(move || {
-                let mut emit = |text: &str| {
-                    if let Some(ref mut f) = logfile {
-                        let _ = f.write_all(text.as_bytes());
-                        let _ = f.flush();
-                    }
-                    let _ = tx.send(StreamEvent::Chunk(text.to_string()));
-                };
-
-                let _ = tx.send(StreamEvent::Stage("stage_mirrors"));
-                let mirrors_ranked = postcheck::rank_mirrors_before_install(lang, &mut emit);
-
-                let _ = tx.send(StreamEvent::Stage("stage_prepare"));
-                let spawned = Command::new("sh")
-                    .args([
-                        "-c",
-                        "exec archinstall --config \"$1\" --creds \"$2\" --silent 2>&1",
-                        "sh",
-                        &cfg_path.to_string_lossy(),
-                        &creds_path.to_string_lossy(),
-                    ])
-                    .env("TERM", "dumb")
-                    .stdout(Stdio::piped())
-                    .spawn();
-
-                let Ok(mut child) = spawned else {
-                    let _ = tx.send(StreamEvent::Done {
-                        ok: false,
-                        verify_err: None,
-                    });
-                    return;
-                };
-                let mut stdout = child.stdout.take();
-                *child_slot.lock().unwrap() = Some(child);
-
-                if let Some(ref mut out) = stdout {
-                    let mut buf = [0u8; 4096];
-                    loop {
-                        match out.read(&mut buf) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                let text = String::from_utf8_lossy(&buf[..n]);
-                                emit(&text);
-                            }
-                        }
-                    }
-                }
-                let ok = child_slot
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .and_then(|mut c| c.wait().ok())
-                    .is_some_and(|st| st.success());
-
-                if !ok {
-                    let _ = tx.send(StreamEvent::Done {
-                        ok: false,
-                        verify_err: None,
-                    });
-                    return;
-                }
-
-                let _ = tx.send(StreamEvent::Stage("stage_verify"));
-                match postcheck::verify_installation(
-                    Path::new("/mnt"),
-                    &sel_kernels,
-                    &sel_gfx,
-                    mirrors_ranked,
-                    lang,
-                    &mut emit,
-                ) {
-                    Ok(()) => {
-                        let _ = tx.send(StreamEvent::Done {
-                            ok: true,
-                            verify_err: None,
-                        });
-                    }
-                    Err(err) => {
-                        let prefix = match lang {
-                            Lang::Ru => "[ouvert] ОШИБКА ПРОВЕРКИ",
-                            Lang::En => "[ouvert] VERIFICATION ERROR",
-                        };
-                        emit(&format!("{prefix}: {err}\n"));
-                        let _ = tx.send(StreamEvent::Done {
-                            ok: false,
-                            verify_err: Some(err),
-                        });
-                    }
-                }
+                let result = session.run(
+                    |key| { let _ = tx.send(StreamEvent::Stage(key)); },
+                    |text| { let _ = tx.send(StreamEvent::Chunk(text.to_string())); },
+                );
+                let _ = tx.send(StreamEvent::Done(result));
             });
 
             let mut dbuf = String::new();
@@ -1100,8 +970,16 @@ pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressH
             let reboot_ev = reboot_btn.clone();
 
             glib::timeout_add_local(Duration::from_millis(40), move || {
-                while let Ok(ev) = rx.try_recv() {
+                // Ограничиваем работу за кадр даже при длинном выводе pacman.
+                for _ in 0..128 {
                     let lang = state_ev.borrow().lang;
+                    let ev = match rx.try_recv() {
+                        Ok(ev) => ev,
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            StreamEvent::Done(Err(tr(lang, "worker_stopped").into()))
+                        }
+                    };
                     match ev {
                         StreamEvent::Stage(key) => {
                             stage_ev.set_text(tr(lang, key));
@@ -1178,7 +1056,7 @@ pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressH
                                 vadj.set_value(vadj.upper());
                             }
                         }
-                        StreamEvent::Done { ok, verify_err } => {
+                        StreamEvent::Done(result) => {
                             if !dbuf.is_empty() {
                                 if let Some(clean) = clean_display_line(&dbuf) {
                                     let buf = log_ev.buffer();
@@ -1188,18 +1066,16 @@ pub fn build_progress(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> ProgressH
                                 dbuf.clear();
                             }
                             running_ev.set(false);
-                            persist_install_log();
                             bar_ev.set_visible(false);
                             stage_ev.set_visible(false);
-                            if ok {
-                                status_ev.set_text(tr(lang, "progress_done"));
-                            } else if let Some(err) = verify_err {
-                                status_ev.set_text(&format!(
-                                    "{}\n{err}",
-                                    tr(lang, "progress_fail_verify")
-                                ));
-                            } else {
-                                status_ev.set_text(tr(lang, "progress_fail"));
+                            match result {
+                                Ok(()) => status_ev.set_text(tr(lang, "progress_done")),
+                                Err(err) => status_ev.set_text(&format!(
+                                    "{} {err}\n{}: {}",
+                                    tr(lang, "progress_fail"),
+                                    tr(lang, "progress_log"),
+                                    log_path.display()
+                                )),
                             }
                             reboot_ev.set_visible(true);
                             return glib::ControlFlow::Break;

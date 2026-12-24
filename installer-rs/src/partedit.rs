@@ -10,7 +10,7 @@ use gtk4::{
 use crate::diskmap::{self, DiskContext, ItemKind, MapItem};
 use crate::i18n::tr;
 use crate::partops;
-use crate::state::Lang;
+use crate::state::{DiskInfo, Lang};
 use crate::sys;
 use crate::widgets::{attach_kb_focus, Combo, OverlayHost};
 
@@ -38,11 +38,12 @@ struct EditorState {
 
 /// Открывает внутриоконный модальный редактор разделов (partedit.py) и вызывает `on_closed()` при закрытии.
 pub fn open_partition_editor(
-    disk: String,
+    target: DiskInfo,
     lang: Lang,
     overlay: OverlayHost,
     on_closed: Rc<dyn Fn()>,
 ) {
+    let disk = target.path.clone();
     let card = GtkBox::new(Orientation::Vertical, 10);
     card.add_css_class("overlay-dialog");
     card.set_size_request(860, 480);
@@ -232,6 +233,7 @@ pub fn open_partition_editor(
     };
 
     let reload: Rc<dyn Fn()> = {
+        let target = target.clone();
         let disk = disk.clone();
         let st = st.clone();
         let stand = stand.clone();
@@ -243,8 +245,9 @@ pub fn open_partition_editor(
         let set_status = set_status.clone();
         let sync_selection = sync_selection.clone();
         Rc::new(move || {
-            diskmap::release_stale_mnt();
-            let (can_write, why_ro) = partops::write_allowed(&disk);
+            let gate = partops::require_gate(&target, lang);
+            let can_write = gate.is_ok();
+            let why_ro = gate.err().unwrap_or_default();
             let (m, ctx, sample) = diskmap::read_all(&disk);
 
             while let Some(c) = rows_box.first_child() {
@@ -318,10 +321,10 @@ pub fn open_partition_editor(
                 } else {
                     match lang {
                         Lang::Ru => format!(
-                            "На диске {disk} нет таблицы разделов — он совершенно пустой.\nНажмите «Создать таблицу разделов», и появится место под первый раздел."
+                            "На диске {disk} не распознана таблица разделов.\nНажмите «Создать таблицу разделов», и появится место под первый раздел."
                         ),
                         Lang::En => format!(
-                            "Disk {disk} has no partition table — it is completely blank.\nPress “Create partition table” to get free space."
+                            "No partition table was recognized on {disk}.\nPress “Create partition table” to get free space."
                         ),
                     }
                 };
@@ -418,7 +421,7 @@ pub fn open_partition_editor(
     // Создать таблицу разделов (mklabel)
     {
         let st = st.clone();
-        let disk = disk.clone();
+        let target = target.clone();
         let overlay_c = overlay.clone();
         let reload_c = reload.clone();
         let set_status_c = set_status.clone();
@@ -450,14 +453,14 @@ pub fn open_partition_editor(
             } else {
                 match lang {
                     Lang::Ru => format!(
-                        "На диске {disk} будет создана таблица разделов {shown}.\n\nДиск сейчас пуст, терять на нём нечего — данные не пострадают."
+                        "На диске {disk} будет создана таблица разделов {shown}.\n\nУстановщик не распознал существующую разметку. Данные на диске могут быть потеряны."
                     ),
                     Lang::En => format!(
-                        "A partition table ({shown}) will be created on {disk}.\n\nThe disk is empty — no data will be harmed."
+                        "A partition table ({shown}) will be created on {disk}.\n\nExisting partitions could not be identified. Data on the disk may be lost."
                     ),
                 }
             };
-            let d_cl = disk.clone();
+            let target = target.clone();
             let ov2 = overlay_c.clone();
             let rl2 = reload_c.clone();
             let ss2 = set_status_c.clone();
@@ -466,14 +469,14 @@ pub fn open_partition_editor(
                 &body,
                 tr(lang, "pe_mklabel_yes"),
                 tr(lang, "pe_cancel"),
-                !fsw.is_empty(),
+                true,
                 move |yes| {
                     if !yes {
                         return;
                     }
-                    match partops::mklabel(&d_cl, table) {
+                    match partops::mklabel(&target, table, &fsw, lang) {
                         Ok(msg) => {
-                            diskmap::forget(Some(&d_cl));
+                            diskmap::forget();
                             rl2();
                             ss2(&msg, "teal-text");
                         }
@@ -490,12 +493,12 @@ pub fn open_partition_editor(
     // Удалить раздел
     {
         let st = st.clone();
-        let disk = disk.clone();
+        let target = target.clone();
         let overlay_c = overlay.clone();
         let reload_c = reload.clone();
         let set_status_c = set_status.clone();
         btn_del.connect_clicked(move |_| {
-            let Some((num, label, ok, why)) = ({
+            let Some((expected, label, ok, why)) = ({
                 let s = st.borrow();
                 s.selected.and_then(|i| s.items.get(i)).and_then(|it| {
                     if it.kind != ItemKind::Part {
@@ -508,7 +511,7 @@ pub fn open_partition_editor(
                         diskmap::human(it.size),
                         diskmap::describe(it, &s.ctx)
                     );
-                    Some((it.number.unwrap_or(0), lbl, ok, why))
+                    Some((it.clone(), lbl, ok, why))
                 })
             }) else {
                 return;
@@ -529,7 +532,7 @@ pub fn open_partition_editor(
                     "About to delete:\n\n{label}\n\nAll data on it will be lost for good.\nThis cannot be undone."
                 ),
             };
-            let d_cl = disk.clone();
+            let target = target.clone();
             let ov2 = overlay_c.clone();
             let rl2 = reload_c.clone();
             let ss2 = set_status_c.clone();
@@ -543,9 +546,9 @@ pub fn open_partition_editor(
                     if !yes {
                         return;
                     }
-                    match partops::delete(&d_cl, num) {
+                    match partops::delete(&target, &expected, lang) {
                         Ok(gone) => {
-                            diskmap::forget(Some(&d_cl));
+                            diskmap::forget();
                             rl2();
                             let done = match lang {
                                 Lang::Ru => format!("Раздел удалён: {gone}"),
@@ -554,7 +557,7 @@ pub fn open_partition_editor(
                             ss2(&done, "teal-text");
                         }
                         Err(e) => {
-                            diskmap::forget(Some(&d_cl));
+                            diskmap::forget();
                             rl2();
                             ov2.say(tr(lang, "pe_err_title"), &e, tr(lang, "ok"));
                         }
@@ -567,7 +570,7 @@ pub fn open_partition_editor(
     // Создать раздел
     {
         let st = st.clone();
-        let disk = disk.clone();
+        let target = target.clone();
         let overlay_c = overlay.clone();
         let reload_c = reload.clone();
         let set_status_c = set_status;
@@ -580,15 +583,15 @@ pub fn open_partition_editor(
                     .cloned()
             };
             let Some(free_item) = free_item else { return };
-            let d_cl = disk.clone();
+            let target = target.clone();
             let ov2 = overlay_c.clone();
             let rl2 = reload_c.clone();
             let ss2 = set_status_c.clone();
             open_create_dialog(free_item, lang, overlay_c.clone(), move |start, size, fs| {
                 let fs_opt = if fs.is_empty() { None } else { Some(fs.as_str()) };
-                match partops::create(&d_cl, start, start + size - 1, fs_opt) {
+                match partops::create(&target, start, start.saturating_add(size - 1), fs_opt, lang) {
                     Ok(path) => {
-                        diskmap::forget(Some(&d_cl));
+                        diskmap::forget();
                         rl2();
                         let done = match lang {
                             Lang::Ru => format!("Раздел создан: {path}"),
@@ -597,7 +600,7 @@ pub fn open_partition_editor(
                         ss2(&done, "teal-text");
                     }
                     Err(e) => {
-                        diskmap::forget(Some(&d_cl));
+                        diskmap::forget();
                         rl2();
                         ov2.say(tr(lang, "pe_err_title"), &e, tr(lang, "ok"));
                     }
@@ -752,7 +755,7 @@ fn open_create_dialog(
                 err.set_visible(true);
                 return;
             };
-            if parsed > avail + partops::SLACK {
+            if parsed > avail.saturating_add(partops::SLACK) {
                 let m = match lang {
                     Lang::Ru => format!("Это больше, чем свободно здесь ({}).", diskmap::human(avail)),
                     Lang::En => format!("That is more than the free space here ({}).", diskmap::human(avail)),

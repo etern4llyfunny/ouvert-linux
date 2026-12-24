@@ -1,18 +1,20 @@
 mod config_gen;
 mod diskmap;
 mod i18n;
+mod install;
 mod logo;
 mod pages;
 mod pages_rest;
 mod partedit;
 mod partops;
 mod postcheck;
+mod repositories;
 mod state;
 mod sys;
 mod widgets;
+mod wifi;
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
 use std::time::Duration;
@@ -40,6 +42,27 @@ fn main() -> glib::ExitCode {
         .windows(2)
         .find(|w| w[0] == "--dump-screenshots")
         .map(|w| w[1].clone());
+    let lang = if args.windows(2).any(|w| w[0] == "--lang" && w[1] == "en") {
+        Lang::En
+    } else {
+        Lang::Ru
+    };
+    let _live_lock = if sys::is_live_root() {
+        let lock = std::fs::File::options().write(true).create(true).truncate(false)
+            .open("/run/ouvert-installer.lock");
+        match lock {
+            Ok(file) if file.try_lock().is_ok() => {
+                diskmap::release_stale_mnt();
+                Some(file)
+            }
+            _ => {
+                eprintln!("ouvert: cannot lock /run/ouvert-installer.lock");
+                return glib::ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
     let flags = if smoke || dump_dir.is_some() {
         gtk4::gio::ApplicationFlags::NON_UNIQUE
     } else {
@@ -49,7 +72,7 @@ fn main() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(flags)
         .build();
-    app.connect_activate(move |app| build_ui(app, smoke, dump_dir.clone()));
+    app.connect_activate(move |app| build_ui(app, smoke, dump_dir.clone(), lang));
     app.run_with_args::<&str>(&[])
 }
 
@@ -68,6 +91,12 @@ fn load_css() {
 }
 
 fn validate_all(s: &InstallState) -> Option<String> {
+    if !s.net_ok {
+        return Some(tr(s.lang, "err_no_net").into());
+    }
+    if s.timezone.as_deref().is_none_or(str::is_empty) {
+        return Some(tr(s.lang, "err_no_tz").into());
+    }
     if s.disk.is_none() {
         return Some(tr(s.lang, "err_no_disk").into());
     }
@@ -157,11 +186,11 @@ fn read_display_monitors() -> Vec<MonitorRect> {
     out
 }
 
-fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
-    diskmap::release_stale_mnt();
+fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>, lang: Lang) {
+    let preview = smoke || dump_dir.is_some();
     load_css();
 
-    let state: SharedState = Rc::new(RefCell::new(InstallState::default()));
+    let state: SharedState = Rc::new(RefCell::new(InstallState { lang, ..Default::default() }));
     let current = Rc::new(Cell::new(0usize));
     let kb_mode = Rc::new(Cell::new(false));
     let force_close = Rc::new(Cell::new(false));
@@ -343,6 +372,11 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
         let ov = overlay_host.clone();
         let st = state.clone();
         Rc::new(move || {
+            if preview || !sys::is_live_root() {
+                let lang = st.borrow().lang;
+                ov.say("Ouvert Linux", tr(lang, "not_live"), tr(lang, "ok"));
+                return;
+            }
             if is_inst() {
                 let lang = st.borrow().lang;
                 ov.confirm(
@@ -506,14 +540,7 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
                 overlay_host.say("Ouvert Linux", &err, tr(lang, "ok"));
                 return;
             }
-            let (cfg_path, creds_path) = match config_gen::write_configs(&state.borrow()) {
-                Ok(pair) => pair,
-                Err(e) => {
-                    overlay_host.say("Ouvert Linux", &e, tr(lang, "ok"));
-                    return;
-                }
-            };
-            if !Path::new("/run/archiso").exists() {
+            if preview || !sys::is_live_root() {
                 overlay_host.say("Ouvert Linux", tr(lang, "not_live"), tr(lang, "ok"));
                 return;
             }
@@ -528,7 +555,7 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
                         .map(|p| p.path.clone())
                         .collect();
                     if fmt_paths.is_empty() {
-                        None
+                        Some((tr(lang, "manual_confirm").to_string(), "install"))
                     } else {
                         let joined = fmt_paths.join(", ");
                         let txt = match lang {
@@ -542,10 +569,7 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
                         Some((txt, "fmt_yes"))
                     }
                 } else {
-                    let target = s
-                        .disk_desc
-                        .clone()
-                        .or_else(|| s.disk.clone())
+                    let target = s.disk_desc()
                         .unwrap_or_default();
                     let txt = match lang {
                         Lang::Ru => format!(
@@ -560,6 +584,8 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
             };
 
             let proceed = {
+                let plan = state.borrow().clone();
+                let ov = overlay_host.clone();
                 let current = current.clone();
                 let stack = stack.clone();
                 let progress_log = progress_log.clone();
@@ -569,6 +595,13 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
                 let update_nav = update_nav.clone();
                 let start_install_fn = start_install_fn.clone();
                 move || {
+                    let session = match install::Installation::prepare(plan) {
+                        Ok(session) => session,
+                        Err(e) => {
+                            ov.say("Ouvert Linux", &e, tr(lang, "ok"));
+                            return;
+                        }
+                    };
                     current.set(progress_idx);
                     stack.set_visible_child_name(&format!("p{progress_idx}"));
                     progress_log.grab_focus();
@@ -576,7 +609,7 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
                     btn_next.set_visible(false);
                     nav.set_visible(false);
                     update_nav();
-                    start_install_fn(cfg_path, creds_path);
+                    start_install_fn(session);
                 }
             };
 
@@ -683,7 +716,7 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<String>) {
         });
     }
 
-    retranslate_all(Lang::Ru);
+    retranslate_all(lang);
     window.present();
     // Патч 73.4: начальный фокус на «Далее», чтобы Enter на 1-м шаге не открывал меню логотипа
     btn_next.grab_focus();
@@ -898,7 +931,7 @@ BYT;
 1:17408B:1048575B:1031168B:free:;
 1:1048576B:105906175B:104857600B:fat32:EFI system partition:boot, esp;
 2:105906176B:122683391B:16777216B::Microsoft reserved partition:msftres;
-3:122683392B:300000000000B:299877316608B:ntfs:Basic data partition:msftdata;
+3:122683392B:300000000000B:299877316609B:ntfs:Basic data partition:msftdata;
 4:300000000001B:512110173695B:212110173695B:free:;
 ";
         let m = diskmap::parse_parted(sample);
@@ -917,8 +950,10 @@ BYT;
     #[test]
     fn config_gen_produces_valid_archinstall_4_4_json() {
         let mut s = InstallState::default();
-        s.disk = Some("/dev/vda".into());
-        s.disk_size = 64 * 1024 * 1024 * 1024;
+        s.disk = Some(state::DiskInfo {
+            path: "/dev/vda".into(), size_bytes: 64 * 1024 * 1024 * 1024,
+            model: "QEMU".into(), removable: false, sequence: 1, sector_size: 512,
+        });
         s.timezone = Some("Europe/Berlin".into());
         s.username = "tester".into();
         s.password = "secret".into();

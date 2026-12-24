@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::env;
 use std::ffi::CString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
@@ -38,7 +38,7 @@ pub enum ItemKind {
     Free,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MapItem {
     pub kind: ItemKind,
     pub path: Option<String>,
@@ -77,8 +77,25 @@ fn run_c_env(cmd: &str, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-fn parse_bytes(s: &str) -> u64 {
-    s.trim().trim_end_matches('B').parse::<u64>().unwrap_or(0)
+fn parse_bytes(s: &str) -> Option<u64> {
+    s.strip_suffix('B')?.parse().ok()
+}
+
+// В машинном выводе parted двоеточие в метке экранировано.
+// При простом split(':') поля с флагами EFI/MSR смещаются.
+fn fields(line: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut field = String::new();
+    let mut chars = line.strip_suffix(';')?.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ':' => out.push(std::mem::take(&mut field)),
+            '\\' => field.push(chars.next()?),
+            _ => field.push(c),
+        }
+    }
+    out.push(field);
+    Some(out)
 }
 
 pub fn part_path(disk: &str, number: u32) -> String {
@@ -90,37 +107,43 @@ pub fn part_path(disk: &str, number: u32) -> String {
 }
 
 pub fn parse_parted(text: &str) -> DiskMap {
-    let lines: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    if lines.len() < 2 || lines[0] != "BYT;" {
-        return DiskMap::default();
+    checked_map(text).unwrap_or_default()
+}
+
+fn checked_map(text: &str) -> Option<DiskMap> {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    if lines.next()? != "BYT;" {
+        return None;
     }
-    let head: Vec<&str> = lines[1].trim_end_matches(';').split(':').collect();
-    if head.len() < 2 {
-        return DiskMap::default();
+    let head = fields(lines.next()?)?;
+    if head.len() < 7 || head[0].is_empty() {
+        return None;
     }
     let disk = DiskHeader {
-        path: head[0].to_string(),
-        size: parse_bytes(head[1]),
-        transport: head.get(2).copied().unwrap_or("").to_string(),
-        logical_sector: head.get(3).and_then(|s| s.parse().ok()).unwrap_or(512),
-        physical_sector: head.get(4).and_then(|s| s.parse().ok()).unwrap_or(512),
-        table: head.get(5).copied().unwrap_or("").to_string(),
-        model: head.get(6).copied().unwrap_or("").to_string(),
+        path: head[0].clone(),
+        size: parse_bytes(&head[1])?,
+        transport: head[2].clone(),
+        logical_sector: head[3].parse().ok()?,
+        physical_sector: head[4].parse().ok()?,
+        table: head[5].clone(),
+        model: head[6].clone(),
     };
-
+    if disk.size == 0 || disk.logical_sector == 0 {
+        return None;
+    }
     let mut items = Vec::new();
-    for line in &lines[2..] {
-        let f: Vec<&str> = line.trim_end_matches(';').split(':').collect();
+    let mut seen = HashSet::new();
+    for line in lines {
+        let f = fields(line)?;
         if f.len() < 5 {
-            continue;
+            return None;
         }
-        let start = parse_bytes(f[1]);
-        let end = parse_bytes(f[2]);
-        let size = parse_bytes(f[3]);
+        let start = parse_bytes(&f[1])?;
+        let end = parse_bytes(&f[2])?;
+        let size = parse_bytes(&f[3])?;
+        if end >= disk.size || end.checked_sub(start)?.checked_add(1)? != size {
+            return None;
+        }
         if f[4] == "free" {
             items.push(MapItem {
                 kind: ItemKind::Free,
@@ -136,14 +159,11 @@ pub fn parse_parted(text: &str) -> DiskMap {
             });
             continue;
         }
-        let Ok(num) = f[0].parse::<u32>() else {
-            continue;
-        };
-        let flags: Vec<String> = f
-            .get(6)
-            .copied()
-            .unwrap_or("")
-            .split(',')
+        let num: u32 = f[0].parse().ok()?;
+        if num == 0 || !seen.insert(num) || f.len() != 7 {
+            return None;
+        }
+        let flags: Vec<String> = f[6].split(',')
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from)
@@ -156,16 +176,13 @@ pub fn parse_parted(text: &str) -> DiskMap {
             end,
             size,
             fstype: f[4].to_string(),
-            name: f.get(5).copied().unwrap_or("").to_string(),
+            name: f[5].clone(),
             flags,
             mounted: String::new(),
         });
     }
     items.sort_by_key(|i| i.start);
-    DiskMap {
-        disk: Some(disk),
-        items,
-    }
+    Some(DiskMap { disk: Some(disk), items })
 }
 
 pub fn visible_items(m: &DiskMap) -> Vec<MapItem> {
@@ -227,55 +244,33 @@ pub fn describe(item: &MapItem, ctx: &DiskContext) -> String {
     fs
 }
 
-fn ci_lookup(base: &Path, target: &str) -> Option<PathBuf> {
-    let entries = fs::read_dir(base).ok()?;
-    for e in entries.flatten() {
-        if let Some(name) = e.file_name().to_str() {
-            if name.eq_ignore_ascii_case(target) {
-                return Some(e.path());
-            }
-        }
+/// Не монтируем неизвестные файловые системы для проверки содержимого ESP.
+/// vfat ищет имена без учёта регистра. Ошибки чтения не считаем отсутствием файла.
+fn inspect_esp<T>(dev: &str, read: impl FnOnce(&Path) -> Option<T>) -> Option<T> {
+    if !crate::sys::is_live_root() {
+        return None;
     }
-    None
-}
-
-fn make_temp_dir(prefix: &str) -> Option<PathBuf> {
-    let pid = std::process::id();
-    for attempt in 0..64u32 {
-        let dir = env::temp_dir().join(format!("{prefix}{pid}-{attempt}"));
-        if fs::create_dir(&dir).is_ok() {
-            return Some(dir);
+    let tmp = gtk4::glib::mkdtemp("/run/ouvert-esp-XXXXXX")?;
+    let mounted = Command::new("mount")
+        .args(["-t", "vfat", "-o", "ro,nosuid,nodev,noexec", "--", dev])
+        .arg(&tmp)
+        .status()
+        .is_ok_and(|s| s.success());
+    let result = if mounted {
+        let value = read(&tmp);
+        if !Command::new("umount").arg(&tmp).status().is_ok_and(|s| s.success()) {
+            return None;
         }
-    }
-    None
+        value
+    } else {
+        None
+    };
+    let _ = fs::remove_dir(tmp);
+    result
 }
 
 pub fn has_windows_loader(dev: &str) -> Option<bool> {
-    let tmp = make_temp_dir("ouvert-esp-")?;
-    let tmp_str = tmp.to_string_lossy().into_owned();
-    let mounted = Command::new("mount")
-        .args(["-o", "ro,nosuid,nodev,noexec", dev, &tmp_str])
-        .status()
-        .ok()
-        .is_some_and(|s| s.success());
-    let res = if !mounted {
-        None
-    } else {
-        let mut cur = tmp.clone();
-        let mut found = true;
-        for part in ["EFI", "Microsoft", "Boot", "bootmgfw.efi"] {
-            if let Some(next) = ci_lookup(&cur, part) {
-                cur = next;
-            } else {
-                found = false;
-                break;
-            }
-        }
-        Some(found)
-    };
-    let _ = Command::new("umount").arg(&tmp_str).status();
-    let _ = fs::remove_dir(&tmp);
-    res
+    inspect_esp(dev, |root| root.join("EFI/Microsoft/Boot/bootmgfw.efi").try_exists().ok())
 }
 
 pub fn build_context(m: &DiskMap, probe: impl Fn(&str) -> Option<bool>) -> DiskContext {
@@ -283,12 +278,11 @@ pub fn build_context(m: &DiskMap, probe: impl Fn(&str) -> Option<bool>) -> DiskC
     for i in &m.items {
         if i.kind == ItemKind::Part
             && i.flags.iter().any(|f| f == "esp")
-            && i.fstype.to_ascii_lowercase().starts_with("fat")
+            && let Some(ref p) = i.path
         {
-            if let Some(ref p) = i.path {
-                ctx.esp_paths.insert(p.clone());
-                ctx.ms_boot.insert(p.clone(), probe(p));
-            }
+            ctx.esp_paths.insert(p.clone());
+            let state = if is_fat(&i.fstype) { probe(p) } else { None };
+            ctx.ms_boot.insert(p.clone(), state);
         }
     }
     ctx.esp_count = ctx.esp_paths.len();
@@ -300,6 +294,9 @@ pub fn can_format(item: &MapItem, ctx: &DiskContext) -> (bool, &'static str) {
         return (false, "Это свободное место");
     }
     let has_flag = |fl: &str| item.flags.iter().any(|x| x == fl);
+    if has_flag("bios_grub") {
+        return (false, "Служебный раздел GRUB (BIOS)");
+    }
     if has_flag("msftres") {
         return (false, "Служебный раздел Windows (MSR)");
     }
@@ -335,28 +332,14 @@ pub fn can_delete(item: &MapItem, ctx: &DiskContext) -> (bool, &'static str) {
 }
 
 pub fn free_bytes(dev: &str) -> Option<u64> {
-    let tmp = make_temp_dir("ouvert-free-")?;
-    let tmp_str = tmp.to_string_lossy().into_owned();
-    let mounted = Command::new("mount")
-        .args(["-o", "ro,nosuid,nodev,noexec", dev, &tmp_str])
-        .status()
-        .ok()
-        .is_some_and(|s| s.success());
-    let res = if mounted {
-        let c_path = CString::new(tmp_str.as_str()).ok()?;
+    inspect_esp(dev, |root| {
+        let c_path = CString::new(root.as_os_str().as_encoded_bytes()).ok()?;
         let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-        let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut st) };
-        if rc == 0 {
-            Some(st.f_bavail * st.f_frsize)
-        } else {
-            None
+        if unsafe { libc::statvfs(c_path.as_ptr(), &mut st) } != 0 {
+            return None;
         }
-    } else {
-        None
-    };
-    let _ = Command::new("umount").arg(&tmp_str).status();
-    let _ = fs::remove_dir(&tmp);
-    res
+        st.f_bavail.checked_mul(st.f_frsize)
+    })
 }
 
 pub fn mount_target(dev: &str) -> String {
@@ -391,10 +374,21 @@ pub fn human(n: u64) -> String {
 }
 
 pub fn read_disk(disk: &str) -> DiskMap {
-    parse_parted(&run_c_env(
-        "parted",
-        &["-m", disk, "unit", "B", "print", "free"],
-    ))
+    let Ok(out) = Command::new("parted")
+        .args(["-sm", disk, "unit", "B", "print", "free"])
+        .env("LC_ALL", "C")
+        .output()
+    else {
+        return DiskMap::default();
+    };
+    let map = parse_parted(&String::from_utf8_lossy(&out.stdout));
+    if map.disk.as_ref().is_some_and(|d| d.path == disk
+        && (out.status.success() || (d.table == "unknown" && map.items.is_empty())))
+    {
+        map
+    } else {
+        DiskMap::default()
+    }
 }
 
 // ─────────────────────── Режим стенда + кэши (partedit.py) ───────────────────────
@@ -450,19 +444,11 @@ pub fn read_all(disk: &str) -> (DiskMap, DiskContext, Option<String>) {
     (m, ctx, None)
 }
 
-static PROTECT_CACHE: OnceLock<Mutex<HashMap<String, (HashMap<String, String>, bool)>>> =
-    OnceLock::new();
 static FREE_CACHE: OnceLock<Mutex<HashMap<String, Option<u64>>>> = OnceLock::new();
 
-pub fn protection_map(disk: &str, force: bool) -> (HashMap<String, String>, bool) {
-    let cache = PROTECT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if !force {
-        if let Some(cached) = cache.lock().unwrap().get(disk).cloned() {
-            return cached;
-        }
-    }
+pub fn protection_map(disk: &str) -> (HashMap<String, String>, bool) {
     let (m, ctx, _) = read_all(disk);
-    let res = if m.disk.is_none() {
+    if m.disk.is_none() {
         (HashMap::new(), false)
     } else {
         let mut out = HashMap::new();
@@ -478,9 +464,7 @@ pub fn protection_map(disk: &str, force: bool) -> (HashMap<String, String>, bool
             }
         }
         (out, true)
-    };
-    cache.lock().unwrap().insert(disk.to_string(), res.clone());
-    res
+    }
 }
 
 pub fn esp_free(dev: &str) -> Option<u64> {
@@ -499,45 +483,54 @@ pub fn esp_free(dev: &str) -> Option<u64> {
     val
 }
 
-pub fn forget(disk: Option<&str>) {
+pub fn forget() {
     if let Some(fc) = FREE_CACHE.get() {
         fc.lock().unwrap().clear();
     }
-    if let Some(pc) = PROTECT_CACHE.get() {
-        let mut g = pc.lock().unwrap();
-        match disk {
-            None => g.clear(),
-            Some(d) => {
-                g.remove(d);
-            }
-        }
+}
+
+const FAILED_MOUNTS: &str = "/run/ouvert-failed.mounts";
+
+fn target_mounts(text: &str) -> String {
+    text.lines()
+        .filter(|line| line.split_whitespace().nth(4)
+            .is_some_and(|t| t == "/mnt" || t.starts_with("/mnt/")))
+        .collect::<Vec<_>>().join("\n")
+}
+
+fn current_mounts() -> std::io::Result<String> {
+    fs::read_to_string("/proc/self/mountinfo").map(|m| target_mounts(&m))
+}
+
+pub fn mnt_busy() -> bool {
+    !current_mounts().is_ok_and(|m| m.is_empty())
+}
+
+/// Не размонтируем чужой /mnt на старте. Сравниваем ID и дерево монтирований
+/// с тем, что осталось именно после нашей неудачной установки в этом Live.
+pub fn remember_failed_mounts() {
+    if let Ok(mounts) = current_mounts()
+        && !mounts.is_empty()
+    {
+        let _ = fs::write(FAILED_MOUNTS, mounts);
     }
 }
 
 pub fn release_stale_mnt() -> bool {
-    if env::var("OUVERT_DISKMAP_SAMPLE").is_ok_and(|s| !s.is_empty()) {
+    if !crate::sys::is_live_root() {
         return false;
     }
-    if !Path::new("/run/archiso").exists() || unsafe { libc::geteuid() } != 0 {
-        return false;
-    }
-    let Ok(mounts) = fs::read_to_string("/proc/mounts") else {
-        return false;
-    };
-    let has_mnt = mounts.lines().any(|line| {
-        let mut parts = line.split_whitespace();
-        let _ = parts.next();
-        parts
-            .next()
-            .is_some_and(|t| t == "/mnt" || t.starts_with("/mnt/"))
-    });
-    if !has_mnt {
+    let Ok(saved) = fs::read_to_string(FAILED_MOUNTS) else { return false };
+    if saved.is_empty() || !current_mounts().is_ok_and(|now| now == saved) {
         return false;
     }
     let ok = Command::new("umount")
         .args(["-R", "/mnt"])
         .status()
         .is_ok_and(|s| s.success());
-    forget(None);
+    if ok {
+        let _ = fs::remove_file(FAILED_MOUNTS);
+        forget();
+    }
     ok
 }

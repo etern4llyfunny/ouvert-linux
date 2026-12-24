@@ -77,12 +77,14 @@ impl TitledGroupBox {
 
 // ─────────────────────────── Кастомный Combo с плейсхолдером ───────────────────────────
 
+type ComboChanged = Rc<dyn Fn(Option<usize>, Option<String>)>;
+
 struct ComboData {
     /// (значение data, отображаемая строка)
     items: Vec<(String, String)>,
     selected: Option<usize>,
     placeholder: String,
-    callbacks: Vec<Box<dyn Fn(Option<usize>, Option<String>)>>,
+    callbacks: Vec<ComboChanged>,
 }
 
 pub struct Combo {
@@ -153,9 +155,11 @@ impl Combo {
         });
 
         {
-            let btn_c = button.clone();
+            let btn_c = button.downgrade();
             pop.connect_closed(move |_| {
-                btn_c.remove_css_class("combo-open");
+                if let Some(btn) = btn_c.upgrade() {
+                    btn.remove_css_class("combo-open");
+                }
             });
         }
 
@@ -288,12 +292,10 @@ impl Combo {
         if notify {
             let d = self.data.borrow();
             let sel = d.selected;
-            // Собираем ссылки на замыкания без удержания RefMut
-            let ptrs: Vec<*const dyn Fn(Option<usize>, Option<String>)> =
-                d.callbacks.iter().map(|b| &**b as *const _).collect();
+            let callbacks = d.callbacks.clone();
             drop(d);
-            for p in ptrs {
-                unsafe { (&*p)(sel, val.clone()) };
+            for callback in callbacks {
+                callback(sel, val.clone());
             }
         }
     }
@@ -313,7 +315,7 @@ impl Combo {
     }
 
     pub fn connect_changed(&self, f: impl Fn(Option<usize>, Option<String>) + 'static) {
-        self.data.borrow_mut().callbacks.push(Box::new(f));
+        self.data.borrow_mut().callbacks.push(Rc::new(f));
     }
 }
 

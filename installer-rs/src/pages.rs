@@ -1,5 +1,4 @@
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread;
@@ -76,7 +75,7 @@ pub fn build_welcome(
         ("ru".into(), "Русский".into()),
         ("en".into(), "English".into()),
     ]);
-    lang_combo.set_selected_index(Some(0), false);
+    lang_combo.set_selected_data(state.borrow().lang.code(), false);
 
     let st = state;
     lang_combo.connect_changed(move |_, data| {
@@ -93,7 +92,7 @@ pub fn build_welcome(
     body.append(&lang_combo.button);
 
     let retranslate = Rc::new(move |lang: Lang| {
-        let _ = &lang_combo; // удерживаем Rc<Combo> живым, иначе Weak в click-обработчике умрёт
+        lang_combo.set_selected_data(lang.code(), false);
         title.set_text(tr(lang, "welcome_title"));
         text.set_text(tr(lang, "welcome_text"));
     });
@@ -108,13 +107,6 @@ pub fn build_welcome(
 
 // ─────────────────────────── 2. NetworkPage ───────────────────────────
 
-const NET_PROBES: &[&str] = &[
-    "https://archlinux.org",
-    "https://archlinux.org",
-    "https://geo.mirror.pkgbuild.com",
-    "https://github.com",
-];
-
 pub fn build_network(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> Page {
     let (root, title, body) = page_shell();
 
@@ -122,8 +114,8 @@ pub fn build_network(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> Page {
     let rb_wired = CheckButton::with_label("");
     let rb_wifi = CheckButton::with_label("");
     rb_wifi.set_group(Some(&rb_wired));
-    let iwctl_avail = sys::has_iwctl();
-    if !iwctl_avail {
+    let wifi_available = sys::is_live_root() && std::path::Path::new("/usr/lib/iwd/iwd").is_file();
+    if !wifi_available {
         rb_wifi.set_sensitive(false);
     }
 
@@ -138,7 +130,7 @@ pub fn build_network(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> Page {
     top.append(&sp);
     top.append(&check_btn);
 
-    // Блок Wi-Fi (iwctl)
+    // Блок Wi-Fi (iwd)
     let wifi_grid = Grid::new();
     wifi_grid.set_column_spacing(16);
     wifi_grid.set_row_spacing(10);
@@ -195,99 +187,40 @@ pub fn build_network(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> Page {
         })
     };
 
-    let busy = Rc::new(Cell::new(false));
-    let run_check: Rc<dyn Fn()> = {
-        let state = state.clone();
-        let busy = busy.clone();
-        let set_status = set_status.clone();
-        let rb_wifi_r = rb_wifi.clone();
-        let dev_combo_r = dev_combo.clone();
+    // При смене адаптера/режима результат старого запроса уже не актуален.
+    let epoch = Rc::new(Cell::new(0_u64));
+    let invalidate = {
+        let epoch = epoch.clone();
+        let st = state.clone();
         Rc::new(move || {
-            if busy.get() {
-                return;
-            }
-            busy.set(true);
-            let lang = state.borrow().lang;
-            set_status(tr(lang, "net_checking"), None);
-
-            let (tx, rx) = mpsc::channel();
-            thread::spawn(move || {
-                let mut ok = false;
-                for (i, url) in NET_PROBES.iter().enumerate() {
-                    if sys::probe_url(url) {
-                        ok = true;
-                        break;
-                    }
-                    if i + 1 < NET_PROBES.len() {
-                        thread::sleep(Duration::from_millis(400));
-                    }
-                }
-                let _ = tx.send(ok);
-            });
-
-            let state_c = state.clone();
-            let busy_c = busy.clone();
-            let set_status_c = set_status.clone();
-            let rb_wifi_c = rb_wifi_r.clone();
-            let dev_combo_c = dev_combo_r.clone();
-            glib::timeout_add_local(Duration::from_millis(60), move || match rx.try_recv() {
-                Ok(ok) => {
-                    busy_c.set(false);
-                    state_c.borrow_mut().net_ok = ok;
-                    let lang = state_c.borrow().lang;
-                    let no_wifi_iface = rb_wifi_c.is_active() && dev_combo_c.selected_data().is_none();
-                    let key = if no_wifi_iface {
-                        if ok { "net_ok_via_other" } else { "net_no_iface" }
-                    } else if ok {
-                        "net_ok_msg"
-                    } else {
-                        "net_fail"
-                    };
-                    set_status_c(tr(lang, key), Some(ok));
-                    glib::ControlFlow::Break
-                }
-                Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    busy_c.set(false);
-                    glib::ControlFlow::Break
-                }
-            });
+            st.borrow_mut().net_ok = false;
+            epoch.set(epoch.get().wrapping_add(1));
+            epoch.get()
         })
     };
-
-    let fill_devices: Rc<dyn Fn()> = {
-        let dev_combo = dev_combo.clone();
-        let state = state.clone();
-        let set_status = set_status.clone();
-        let rb_wifi_f = rb_wifi.clone();
+    let run_check: Rc<dyn Fn()> = {
+        let st = state.clone();
+        let ss = set_status.clone();
+        let rb = rb_wifi.clone();
+        let dc = dev_combo.clone();
+        let epoch = epoch.clone();
+        let invalidate = invalidate.clone();
+        let check = check_btn.downgrade();
         Rc::new(move || {
-            let (tx, rx) = mpsc::channel();
-            thread::spawn(move || {
-                let _ = tx.send(sys::iwctl_devices());
-            });
-            let dc = dev_combo.clone();
-            let st = state.clone();
-            let ss = set_status.clone();
-            let rb_wifi_c = rb_wifi_f.clone();
-            glib::timeout_add_local(Duration::from_millis(50), move || match rx.try_recv() {
-                Ok(devs) => {
-                    if !rb_wifi_c.is_active() {
-                        return glib::ControlFlow::Break;
-                    }
-                    if devs.is_empty() {
-                        dc.set_items(Vec::new());
-                        let l = st.borrow().lang;
-                        ss(tr(l, "net_no_iface"), Some(false));
-                    } else {
-                        let items: Vec<(String, String)> =
-                            devs.into_iter().map(|d| (d.clone(), d)).collect();
-                        dc.set_items(items);
-                        dc.set_selected_index(Some(0), false);
-                    }
-                    glib::ControlFlow::Break
-                }
-                Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-                Err(mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+            let id = invalidate();
+            let Some(button) = check.upgrade() else { return };
+            button.set_sensitive(false);
+            ss(tr(st.borrow().lang, "net_checking"), None);
+            let (st, ss, rb, dc, epoch) = (st.clone(), ss.clone(), rb.clone(), dc.clone(), epoch.clone());
+            glib::spawn_future_local(async move {
+                let ok = gtk4::gio::spawn_blocking(sys::network_available).await.unwrap_or(false);
+                button.set_sensitive(true);
+                if id != epoch.get() { return; }
+                st.borrow_mut().net_ok = ok;
+                let key = if rb.is_active() && dc.selected_data().is_none() {
+                    if ok { "net_ok_via_other" } else { "net_no_iface" }
+                } else if ok { "net_ok_msg" } else { "net_fail" };
+                ss(tr(st.borrow().lang, key), Some(ok));
             });
         })
     };
@@ -295,93 +228,111 @@ pub fn build_network(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> Page {
     {
         let wg = wifi_grid.clone();
         let rc = run_check.clone();
-        let fd = fill_devices;
+        let (dc, nc, st, ss) = (dev_combo.clone(), net_combo.clone(), state.clone(), set_status.clone());
+        let (epoch, invalidate) = (epoch.clone(), invalidate.clone());
+        let pe = pass_edit.clone();
         rb_wired.connect_toggled(move |b| {
-            let wired = b.is_active();
-            wg.set_visible(!wired);
-            if wired {
+            wg.set_visible(!b.is_active());
+            pe.set_text("");
+            nc.set_items(Vec::new());
+            dc.set_items(Vec::new());
+            if b.is_active() {
                 rc();
-            } else {
-                fd();
+                return;
             }
+            let id = invalidate();
+            ss(tr(st.borrow().lang, "net_checking"), None);
+            let (dc, st, ss, epoch) = (dc.clone(), st.clone(), ss.clone(), epoch.clone());
+            glib::spawn_future_local(async move {
+                let devs = gtk4::gio::spawn_blocking(crate::wifi::iwd::devices).await.unwrap_or_default();
+                if id != epoch.get() { return; }
+                dc.set_items(devs);
+                if dc.count() > 0 {
+                    dc.set_selected_index(Some(0), false);
+                    ss("", None);
+                } else {
+                    ss(tr(st.borrow().lang, "net_no_iface"), Some(false));
+                }
+            });
         });
     }
 
     {
         let rc = run_check.clone();
         check_btn.connect_clicked(move |_| rc());
+        let nc = net_combo.clone();
+        let pe = pass_edit.clone();
+        let reset = invalidate.clone();
+        dev_combo.connect_changed(move |_, _| {
+            reset();
+            nc.set_items(Vec::new());
+            pe.set_text("");
+        });
+        let pe = pass_edit.clone();
+        net_combo.connect_changed(move |_, _| pe.set_text(""));
     }
 
-    // Сканирование Wi-Fi
     {
-        let dc = dev_combo.clone();
-        let nc = net_combo.clone();
-        let st = state.clone();
-        let ss = set_status.clone();
-        scan_btn.connect_clicked(move |_| {
+        let (dc, nc, st, ss) = (dev_combo.clone(), net_combo.clone(), state.clone(), set_status.clone());
+        let (epoch, invalidate) = (epoch.clone(), invalidate.clone());
+        let pe = pass_edit.clone();
+        scan_btn.connect_clicked(move |button| {
             let Some(dev) = dc.selected_data() else {
-                let l = st.borrow().lang;
-                ss(tr(l, "net_no_iface"), Some(false));
+                ss(tr(st.borrow().lang, "net_no_iface"), Some(false));
                 return;
             };
-            let l = st.borrow().lang;
-            ss(tr(l, "net_checking"), None);
-            let dev_scan = dev.clone();
-            thread::spawn(move || sys::iwctl_scan(&dev_scan));
-
-            let nc2 = nc.clone();
-            let ss2 = ss.clone();
-            glib::timeout_add_local_once(Duration::from_millis(2500), move || {
-                let (tx, rx) = mpsc::channel();
-                thread::spawn(move || {
-                    let _ = tx.send(sys::iwctl_networks(&dev));
-                });
-                let nc3 = nc2.clone();
-                let ss3 = ss2.clone();
-                glib::timeout_add_local(Duration::from_millis(50), move || match rx.try_recv() {
-                    Ok(nets) => {
-                        let has = !nets.is_empty();
-                        let items: Vec<(String, String)> =
-                            nets.into_iter().map(|n| (n.clone(), n)).collect();
-                        nc3.set_items(items);
-                        if has {
-                            nc3.set_selected_index(Some(0), false);
-                        }
-                        ss3("", None);
-                        glib::ControlFlow::Break
-                    }
-                    Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-                    Err(mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
-                });
+            let id = invalidate();
+            nc.set_items(Vec::new());
+            pe.set_text("");
+            ss(tr(st.borrow().lang, "net_checking"), None);
+            button.set_sensitive(false);
+            let button = button.clone();
+            let (nc, st, ss, epoch) = (nc.clone(), st.clone(), ss.clone(), epoch.clone());
+            glib::spawn_future_local(async move {
+                let items = gtk4::gio::spawn_blocking(move || crate::wifi::iwd::scan(&dev))
+                    .await.unwrap_or_default();
+                button.set_sensitive(true);
+                if id != epoch.get() { return; }
+                nc.set_items(items);
+                if nc.count() > 0 {
+                    nc.set_selected_index(Some(0), false);
+                    ss("", None);
+                } else {
+                    ss(tr(st.borrow().lang, "net_no_networks"), Some(false));
+                }
             });
         });
     }
 
-    // Подключение к Wi-Fi
     {
-        let dc = dev_combo;
-        let nc = net_combo;
-        let pe = pass_edit.clone();
         let st = state.clone();
-        let ss = set_status;
         let rc = run_check.clone();
+        let grid = wifi_grid.downgrade();
+        let top = top.downgrade();
         connect_btn.connect_clicked(move |_| {
-            let (Some(dev), Some(ssid)) = (dc.selected_data(), nc.selected_data()) else {
+            let (Some(dev), Some(network)) = (dev_combo.selected_data(), net_combo.selected_data()) else {
+                set_status(tr(st.borrow().lang, "net_no_networks"), Some(false));
                 return;
             };
-            let l = st.borrow().lang;
-            ss(tr(l, "net_connecting"), None);
-            let pw = pe.text().to_string();
-            thread::spawn(move || {
-                let mut cmd = std::process::Command::new("iwctl");
-                if !pw.is_empty() {
-                    cmd.args(["--passphrase", &pw]);
+            let (Some(grid), Some(top)) = (grid.upgrade(), top.upgrade()) else { return };
+            let id = invalidate();
+            grid.set_sensitive(false);
+            top.set_sensitive(false);
+            set_status(tr(st.borrow().lang, "net_connecting"), None);
+            let pw = pass_edit.text().to_string();
+            pass_edit.set_text("");
+            let (st, ss, rc, epoch) = (st.clone(), set_status.clone(), rc.clone(), epoch.clone());
+            glib::spawn_future_local(async move {
+                let ok = gtk4::gio::spawn_blocking(move || crate::wifi::iwd::connect(&dev, &network, pw))
+                    .await.unwrap_or(false);
+                grid.set_sensitive(true);
+                top.set_sensitive(true);
+                if id != epoch.get() { return; }
+                if ok {
+                    rc();
+                } else {
+                    ss(tr(st.borrow().lang, "net_connect_failed"), Some(false));
                 }
-                let _ = cmd.args(["station", &dev, "connect", &ssid]).status();
-            });
-            let rc2 = rc.clone();
-            glib::timeout_add_local_once(Duration::from_millis(2000), move || {
-                rc2();
             });
         });
     }
@@ -406,7 +357,7 @@ pub fn build_network(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> Page {
         title.set_text(tr(lang, "network_title"));
         type_lbl.set_text(tr(lang, "net_type"));
         rb_wired.set_label(Some(tr(lang, "net_wired")));
-        if iwctl_avail {
+        if wifi_available {
             rb_wifi.set_label(Some(tr(lang, "net_wifi")));
         } else {
             rb_wifi.set_label(Some(&format!(
@@ -678,11 +629,17 @@ pub fn build_disk(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> Page {
     scroll.set_vexpand(true);
     scroll.set_child(Some(&list_box));
 
+    let loading = Rc::new(Cell::new(false));
     let refresh: Rc<dyn Fn()> = {
+        let loading = loading.clone();
         let state = state.clone();
         let list_box = list_box.clone();
         let empty = empty.clone();
         Rc::new(move || {
+            if loading.replace(true) {
+                return;
+            }
+            let busy = loading.clone();
             while let Some(c) = list_box.first_child() {
                 list_box.remove(&c);
             }
@@ -696,33 +653,27 @@ pub fn build_disk(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> Page {
             glib::timeout_add_local(Duration::from_millis(40), move || match rx.try_recv() {
                 Ok(disks) => {
                     em_c.set_visible(disks.is_empty());
-                    let mut sel = st_c.borrow().disk.clone();
+                    busy.set(false);
+                    if st_c.borrow().disk.as_ref().is_some_and(|d| !disks.contains(d)) {
+                        st_c.borrow_mut().select_disk(None);
+                    }
+                    let sel = st_c.borrow().disk.clone();
                     // Скрытый лидер группы: даже один диск рисуется круглой радиокнопкой
                     // и не снимается повторным кликом.
                     let head = CheckButton::new();
                     head.set_visible(false);
                     lb_c.append(&head);
-                    if let Some(ref sp) = sel {
-                        if !disks.iter().any(|d| d.path == *sp) {
-                            sel = None;
-                        }
-                    }
                     for d in disks {
                         let desc = d.display_line();
                         let rb = CheckButton::with_label(&desc);
                         rb.set_group(Some(&head));
-                        if sel.as_deref() == Some(d.path.as_str()) {
+                        if sel.as_ref() == Some(&d) {
                             rb.set_active(true);
                         }
                         let st_s = st_c.clone();
-                        let p = d.path.clone();
-                        let sz = d.size_bytes;
                         rb.connect_toggled(move |b| {
                             if b.is_active() {
-                                let mut s = st_s.borrow_mut();
-                                s.disk = Some(p.clone());
-                                s.disk_desc = Some(desc.clone());
-                                s.disk_size = sz;
+                                st_s.borrow_mut().select_disk(Some(d.clone()));
                             }
                         });
                         lb_c.append(&rb);
@@ -730,7 +681,11 @@ pub fn build_disk(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> Page {
                     glib::ControlFlow::Break
                 }
                 Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-                Err(mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    busy.set(false);
+                    st_c.borrow_mut().select_disk(None);
+                    glib::ControlFlow::Break
+                }
             });
         })
     };
@@ -755,8 +710,8 @@ pub fn build_disk(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> Page {
         root,
         retranslate,
         on_enter: refresh,
-        validate: Rc::new(|s| {
-            if s.disk.is_none() {
+        validate: Rc::new(move |s| {
+            if loading.get() || s.disk.is_none() {
                 Some(tr(s.lang, "err_no_disk").into())
             } else {
                 None
@@ -911,10 +866,7 @@ pub fn build_partitioning(
             }
             let mut s = state.borrow_mut();
             let lang = s.lang;
-            let disk_shown = s
-                .disk_desc
-                .clone()
-                .or_else(|| s.disk.clone())
+            let disk_shown = s.disk_desc()
                 .unwrap_or_else(|| tr(lang, "not_set").into());
 
             if s.part_mode == PartMode::Manual {
@@ -929,7 +881,9 @@ pub fn build_partitioning(
                             "part_will_keep"
                         },
                     );
-                    let fs = if p.format {
+                    let fs = if mp == "swap" {
+                        "swap"
+                    } else if p.format {
                         p.fs.as_str()
                     } else if !p.cur_fs.is_empty() {
                         p.cur_fs.as_str()
@@ -1016,16 +970,7 @@ pub fn build_partitioning(
                     summary_box.append(&wl);
                 }
 
-                let n = s
-                    .manual_parts
-                    .iter()
-                    .filter(|p| p.mountpoint.is_some())
-                    .count();
-                s.part_desc = format!(
-                    "{} — {n} {}",
-                    tr(lang, "part_mode_manual"),
-                    tr(lang, "part_count")
-                );
+                s.part_desc = format!("{}\n{}", tr(lang, "part_mode_manual"), rows.join("\n"));
             } else {
                 let mut bits = vec!["/boot 1 GiB fat32".to_string(), format!("/ {}", s.fs)];
                 if config_gen::use_subvols(&s) {
@@ -1134,44 +1079,25 @@ pub fn build_partitioning(
             }
             let (disk_opt, lang) = {
                 let s = state.borrow();
-                (s.disk.clone(), s.lang)
+                (s.disk_path().map(str::to_string), s.lang)
             };
-            let mut parts = disk_opt
-                .as_deref()
-                .map(sys::list_partitions)
-                .unwrap_or_default();
-
-            // Bug 24: перенести назначения пользователя, если диск тот же
-            {
-                let mut s = state.borrow_mut();
-                if s.manual_parts_disk == disk_opt {
-                    let saved: HashMap<String, ManualPart> = s
-                        .manual_parts
-                        .iter()
-                        .map(|p| (p.path.clone(), p.clone()))
-                        .collect();
-                    for p in &mut parts {
-                        if let Some(old) = saved.get(&p.path) {
-                            p.mountpoint = old.mountpoint.clone();
-                            p.format = old.format;
-                            p.fs = old.fs.clone();
-                        }
-                    }
-                }
-                s.manual_parts_disk = disk_opt.clone();
-                s.manual_parts = parts.clone();
-            }
-
+            let fresh = disk_opt.as_deref().map(sys::list_partitions).unwrap_or_default();
+            state.borrow_mut().refresh_parts(fresh);
+            let parts = state.borrow().manual_parts.clone();
             no_parts.set_visible(parts.is_empty());
             let (protect_map, probe_ok) = disk_opt
                 .as_deref()
-                .map(|d| diskmap::protection_map(d, false))
+                .map(diskmap::protection_map)
                 .unwrap_or_default();
             probe_ok_cell.set(probe_ok);
 
             let uefi = sys::is_uefi();
             for (idx, part) in parts.into_iter().enumerate() {
-                let protect = protect_map.get(&part.path).cloned().unwrap_or_default();
+                let protect = if probe_ok {
+                    protect_map.get(&part.path).cloned().unwrap_or_default()
+                } else {
+                    tr(lang, "warn_no_probe").to_string()
+                };
                 let row = build_manual_row(
                     idx,
                     &part,
@@ -1263,7 +1189,7 @@ pub fn build_partitioning(
     {
         let rp = reload_parts.clone();
         refresh_btn.connect_clicked(move |_| {
-            diskmap::release_stale_mnt();
+            diskmap::forget();
             rp();
         });
     }
@@ -1290,15 +1216,9 @@ pub fn build_partitioning(
     body.append(&summary_box);
 
     let on_enter = {
-        let st = state.clone();
         let rp = reload_parts.clone();
         let sw = sync_wipe.clone();
         Rc::new(move || {
-            diskmap::release_stale_mnt();
-            let disk_opt = st.borrow().disk.clone();
-            if let Some(ref d) = disk_opt {
-                st.borrow_mut().sector_size = sys::detect_sector_size(d);
-            }
             rp();
             sw();
         })
@@ -1342,7 +1262,7 @@ pub fn build_partitioning(
 }
 
 fn s_has_disk(state: &SharedState) -> bool {
-    state.borrow().disk_size > 0
+    state.borrow().disk.is_some()
 }
 
 fn build_manual_row(
@@ -1403,14 +1323,14 @@ fn build_manual_row(
 
     let syncing = Rc::new(Cell::new(false));
     let protect_str = protect.to_string();
-    let cur_fs = part.cur_fs.clone();
 
     let apply_rules: Rc<dyn Fn(bool)> = {
         let mount_cb = mount_cb.clone();
-        let fmt_cb = fmt_cb.clone();
+        let fmt_cb = fmt_cb.downgrade();
         let fs_cb = fs_cb.clone();
         let syncing = syncing.clone();
         Rc::new(move |notify: bool| {
+            let Some(fmt_cb) = fmt_cb.upgrade() else { return };
             if syncing.get() {
                 return;
             }
@@ -1423,34 +1343,17 @@ fn build_manual_row(
                 Some(mp_raw)
             };
 
-            match mp_opt.as_deref() {
-                Some("swap") => {
-                    fmt_cb.set_active(true);
-                    fmt_cb.set_sensitive(false);
-                    fs_cb.set_sensitive(false);
-                }
-                Some("/efi") => {
-                    fs_cb.set_selected_data("fat32", false);
-                    fs_cb.set_sensitive(false);
-                    fmt_cb.set_sensitive(true);
-                    if !diskmap::is_fat(&cur_fs) {
-                        fmt_cb.set_active(true);
-                        fmt_cb.set_sensitive(false);
-                    }
-                }
-                Some(_) => {
-                    fmt_cb.set_sensitive(true);
-                    if cur_fs.is_empty() {
-                        fmt_cb.set_active(true);
-                        fmt_cb.set_sensitive(false);
-                    }
-                    fs_cb.set_sensitive(fmt_cb.is_active());
-                }
-                None => {
-                    fmt_cb.set_sensitive(false);
-                    fs_cb.set_sensitive(false);
-                }
+            // Назначение раздела само по себе никогда не включает форматирование.
+            if mp_opt.is_none() {
+                fmt_cb.set_active(false);
             }
+            fmt_cb.set_sensitive(mp_opt.is_some());
+            if mp_opt.as_deref() == Some("/efi") {
+                fs_cb.set_selected_data("fat32", false);
+            }
+            fs_cb.set_sensitive(fmt_cb.is_active()
+                && !matches!(mp_opt.as_deref(), Some("/efi" | "swap")));
+            fs_cb.button.set_visible(mp_opt.as_deref() != Some("swap"));
 
             if !protect_str.is_empty() {
                 fmt_cb.set_active(false);
@@ -1478,23 +1381,25 @@ fn build_manual_row(
 
     apply_rules(false);
 
-    {
-        let ar = apply_rules.clone();
-        mount_cb.connect_changed(move |_, _| ar(true));
+    // Срок жизни обработчика ограничен строкой, а не числом обновлений диска.
+    for combo in [&mount_cb, &fs_cb] {
+        let ar = Rc::downgrade(&apply_rules);
+        combo.connect_changed(move |_, _| {
+            if let Some(ar) = ar.upgrade() {
+                ar(true);
+            }
+        });
     }
-    {
-        let ar = apply_rules.clone();
-        fmt_cb.connect_toggled(move |_| ar(true));
-    }
-    {
-        let ar = apply_rules;
-        fs_cb.connect_changed(move |_, _| ar(true));
-    }
+    fmt_cb.connect_toggled(move |_| apply_rules(true));
 
     row
 }
 
 pub fn validate_part(s: &InstallState) -> Option<String> {
+    validate_layout(s, sys::is_uefi())
+}
+
+fn validate_layout(s: &InstallState, uefi: bool) -> Option<String> {
     let lang = s.lang;
     if s.part_mode == PartMode::Manual {
         let mps: Vec<&str> = s
@@ -1516,6 +1421,15 @@ pub fn validate_part(s: &InstallState) -> Option<String> {
         }
         for p in &s.manual_parts {
             let Some(ref mp) = p.mountpoint else { continue };
+            if !MOUNTPOINTS.contains(&mp.as_str()) || (mp == "/efi" && !uefi) {
+                return Some(tr(lang, "disk_changed").into());
+            }
+            if mp == "swap" {
+                if !p.format && p.cur_fs != "linux-swap" {
+                    return Some(tr(lang, "swap_invalid").into());
+                }
+                continue;
+            }
             let eff_fs = if p.format {
                 p.fs.to_ascii_lowercase()
             } else {
@@ -1534,6 +1448,12 @@ pub fn validate_part(s: &InstallState) -> Option<String> {
                 }
                 c
             };
+            if mp == "/home" && !diskmap::is_linux_fs(&eff_fs) {
+                return Some(tr(lang, "home_invalid").into());
+            }
+            if mp == "/" && p.size < 8 * 1024_u64.pow(3) {
+                return Some(tr(lang, "root_small").into());
+            }
             if mp == "/" && !diskmap::is_linux_fs(&eff_fs) {
                 return Some(match lang {
                     Lang::Ru => format!(
@@ -1554,15 +1474,13 @@ pub fn validate_part(s: &InstallState) -> Option<String> {
                     ),
                 });
             }
-            if mp == "/efi" && !diskmap::is_fat(&eff_fs) {
-                return Some(match lang {
-                    Lang::Ru => format!(
-                        "«/efi» стоит на файловой системе {eff_fs}, а EFI-раздел обязан быть FAT32."
-                    ),
-                    Lang::En => format!(
-                        "“/efi” sits on a {eff_fs} filesystem, but an EFI partition must be FAT32."
-                    ),
-                });
+            if uefi && (mp == "/efi" || (mp == "/boot" && !mps.contains(&"/efi")))
+                && eff_fs != "fat32"
+            {
+                return Some(tr(lang, "uefi_fat32").into());
+            }
+            if mp == "/boot" && p.size < 256 * config_gen::MIB {
+                return Some(tr(lang, "boot_small").into());
             }
         }
         return None;

@@ -8,7 +8,6 @@ pub enum Lang {
 }
 
 impl Lang {
-    #[allow(dead_code)]
     pub fn code(self) -> &'static str {
         match self {
             Lang::Ru => "ru",
@@ -17,12 +16,15 @@ impl Lang {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiskInfo {
     pub path: String,
     pub size_bytes: u64,
     pub model: String,
     pub removable: bool,
+    pub sector_size: u64,
+    /// DISK-SEQ меняется при повторном использовании того же /dev/sdX.
+    pub sequence: u64,
 }
 
 impl DiskInfo {
@@ -35,7 +37,6 @@ impl DiskInfo {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct ManualPart {
     pub path: String,
@@ -44,9 +45,24 @@ pub struct ManualPart {
     pub cur_fs: String,
     pub raw_fs: String,
     pub parttype: String,
+    pub part_uuid: Option<String>,
+    pub fs_uuid: Option<String>,
     pub mountpoint: Option<String>,
     pub format: bool,
     pub fs: String,
+}
+
+impl ManualPart {
+    pub fn same_partition(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.start == other.start
+            && self.size == other.size
+            && self.part_uuid == other.part_uuid
+            && self.fs_uuid == other.fs_uuid
+            && self.parttype == other.parttype
+            && self.raw_fs == other.raw_fs
+            && self.cur_fs == other.cur_fs
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -55,7 +71,7 @@ pub enum PartMode {
     Manual,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct InstallState {
     pub lang: Lang,
     pub username: String,
@@ -65,9 +81,7 @@ pub struct InstallState {
     pub root_password2: String,
     pub hostname: String,
     pub profiles: Vec<String>,
-    pub disk: Option<String>,
-    pub disk_desc: Option<String>,
-    pub disk_size: u64,
+    pub disk: Option<DiskInfo>,
     pub net_ok: bool,
     /// Ничего не выбрано заранее: регион и город пользователь выбирает сам.
     pub timezone: Option<String>,
@@ -93,8 +107,6 @@ pub struct InstallState {
     pub luks_password: String,
     pub luks_password2: String,
     pub manual_parts: Vec<ManualPart>,
-    pub manual_parts_disk: Option<String>,
-    pub sector_size: u64,
 }
 
 impl Default for InstallState {
@@ -109,8 +121,6 @@ impl Default for InstallState {
             hostname: "ouvert".into(),
             profiles: vec!["Plume".into()],
             disk: None,
-            disk_desc: None,
-            disk_size: 0,
             net_ok: false,
             timezone: None,
             gfx: "All open-source".into(),
@@ -135,13 +145,46 @@ impl Default for InstallState {
             luks_password: String::new(),
             luks_password2: String::new(),
             manual_parts: Vec::new(),
-            manual_parts_disk: None,
-            sector_size: 512,
         }
     }
 }
 
 impl InstallState {
+    pub fn select_disk(&mut self, disk: Option<DiskInfo>) {
+        if self.disk != disk {
+            self.manual_parts.clear();
+            self.part_desc.clear();
+            self.disk = disk;
+        }
+    }
+
+    pub fn disk_path(&self) -> Option<&str> {
+        self.disk.as_ref().map(|d| d.path.as_str())
+    }
+
+    pub fn disk_desc(&self) -> Option<String> {
+        self.disk.as_ref().map(DiskInfo::display_line)
+    }
+
+    pub fn refresh_parts(&mut self, mut parts: Vec<ManualPart>) {
+        for p in &mut parts {
+            if let Some(old) = self.manual_parts.iter().find(|old| p.same_partition(old)) {
+                p.mountpoint = old.mountpoint.clone();
+                p.format = old.format;
+                p.fs = old.fs.clone();
+            }
+        }
+        self.manual_parts = parts;
+    }
+
+    /// На общей ESP --removable может перезаписать чужой EFI/BOOT/BOOTX64.EFI.
+    pub fn reuses_esp(&self) -> bool {
+        let assigned = |mount: &str| self.manual_parts.iter()
+            .find(|p| p.mountpoint.as_deref() == Some(mount));
+        self.part_mode == PartMode::Manual && assigned("/efi").or_else(|| assigned("/boot"))
+            .is_some_and(|p| !p.format && p.cur_fs == "fat32")
+    }
+
     pub fn has_plume(&self) -> bool {
         self.profiles.iter().any(|p| p == "Plume")
     }
@@ -257,7 +300,7 @@ pub const PRIMARY_KB_LAYOUTS: &[(&str, &str, &str)] = &[
     ("ua", "Украинская (ua)", "Ukrainian (ua)"),
     ("by", "Белорусская (by)", "Belarusian (by)"),
     ("kz", "Казахская (kz)", "Kazakh (kz)"),
-    ("et", "Эстонская (et)", "Estonian (et)"),
+    ("ee", "Эстонская (ee)", "Estonian (ee)"),
     ("fi", "Финская (fi)", "Finnish (fi)"),
     ("nl", "Нидерландская (nl)", "Dutch (nl)"),
     ("tr", "Турецкая (tr)", "Turkish (tr)"),

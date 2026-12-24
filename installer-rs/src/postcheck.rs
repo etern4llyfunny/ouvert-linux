@@ -278,7 +278,7 @@ fn find_in_path(bin: &str) -> Option<PathBuf> {
     None
 }
 
-fn run_streaming(
+pub fn run_streaming(
     cmd: &str,
     args: &[&str],
     lang: Lang,
@@ -286,6 +286,7 @@ fn run_streaming(
 ) -> Result<i32, String> {
     let mut child = Command::new(cmd)
         .args(args)
+        .env("TERM", "dumb")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -462,6 +463,7 @@ pub fn verify_installation(
     target_root: &Path,
     kernels: &[String],
     gfx: &str,
+    plume: bool,
     mirrors_ranked: bool,
     lang: Lang,
     log_cb: &mut dyn FnMut(&str),
@@ -503,6 +505,20 @@ pub fn verify_installation(
         )
     })?;
     repo_order_ok(&pacman_conf, lang)?;
+    crate::repositories::verify(&pacman_conf, plume, lang)?;
+    if plume {
+        let db = target_root.join("var/lib/pacman");
+        let (ok, _, _) = capture_cmd("pacman", &["--dbpath", &db.to_string_lossy(), "-Q", "plume"], lang)?;
+        if !ok || !target_root.join("usr/bin/plume-session").is_file()
+            || !target_root.join("usr/share/wayland-sessions/plume.desktop").is_file()
+        {
+            return Err(tr_pair(
+                lang,
+                "Не найден установленный пакет Plume или его сеанс Wayland.",
+                "The installed Plume package or its Wayland session is missing.",
+            ));
+        }
+    }
 
     let releases = find_target_kernel_releases(&target_root.join("usr/lib/modules"), kernels, lang)?;
     for kr in &releases {
