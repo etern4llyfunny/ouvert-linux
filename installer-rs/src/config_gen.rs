@@ -640,7 +640,7 @@ pub fn build_packages(s: &InstallState) -> Vec<String> {
         pkgs.push(editor.into());
     }
     let has_multilib = s.repos.iter().any(|r| r == "multilib");
-    if s.gfx == NVIDIA_OPEN_GFX {
+    if !s.no_desktop() && s.gfx == NVIDIA_OPEN_GFX {
         pkgs.push("nvidia-utils".into());
         if has_multilib {
             pkgs.push("lib32-nvidia-utils".into());
@@ -707,14 +707,26 @@ pub fn build_config(s: &InstallState) -> Value {
                 "sign_option": "TrustAll",
             }],
         },
-        "profile_config": {
-            "gfx_driver": s.gfx,
-            "greeter": s.selected_greeter(),
-            "profile": {
-                "main": "Desktop",
-                "details": s.archinstall_profiles(),
-                "custom_settings": custom_settings,
-            },
+        "profile_config": if s.no_desktop() {
+            json!({
+                "gfx_driver": Value::Null,
+                "greeter": Value::Null,
+                "profile": {
+                    "main": "Minimal",
+                    "details": [],
+                    "custom_settings": {},
+                },
+            })
+        } else {
+            json!({
+                "gfx_driver": s.gfx,
+                "greeter": s.selected_greeter(),
+                "profile": {
+                    "main": "Desktop",
+                    "details": s.archinstall_profiles(),
+                    "custom_settings": custom_settings,
+                },
+            })
         },
         "swap": {"enabled": true, "algorithm": "zstd"},
         "ntp": true,

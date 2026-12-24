@@ -2,12 +2,13 @@ use crate::state::Lang;
 
 pub fn tr<'a>(lang: Lang, key: &'a str) -> &'a str {
     let (ru, en) = match key {
-        "app_title" => ("Установщик Ouvert Linux", "Ouvert Linux Installer"),
+        "app_title" => ("Программа установки Ouvert Linux", "Ouvert Linux Installer"),
         "back" => ("Назад", "Back"),
         "next" => ("Далее", "Next"),
         "install" => ("Установить", "Install"),
         "step" => ("Шаг", "Step"),
         "ok" => ("ОК", "OK"),
+        "cancel" => ("Отмена", "Cancel"),
 
         // --- закрытие окна (Патч 62) ---
         "close_ask" => (
@@ -21,7 +22,7 @@ pub fn tr<'a>(lang: Lang, key: &'a str) -> &'a str {
         ),
 
         "welcome_title" => (
-            "Добро пожаловать в установщик Ouvert Linux!",
+            "Добро пожаловать в программу установки Ouvert Linux!",
             "Welcome to the Ouvert Linux installer!",
         ),
         "welcome_text" => (
@@ -223,6 +224,20 @@ pub fn tr<'a>(lang: Lang, key: &'a str) -> &'a str {
         "desktop_title" => ("Выбор рабочего окружения", "Choose your desktop"),
         "de_group" => ("Рабочие столы", "Desktop environments"),
         "wm_group" => ("Оконные менеджеры (для продвинутых)", "Window managers (advanced)"),
+        "no_desktop" => (
+            "Без окружения (только консоль / TTY)",
+            "No desktop (console / TTY only)",
+        ),
+        "no_desktop_summary" => ("Без окружения (TTY)", "No desktop (TTY)"),
+        "no_desktop_confirm_title" => (
+            "Установка без окружения",
+            "Install without a desktop",
+        ),
+        "no_desktop_confirm_text" => (
+            "Графическое окружение установлено не будет — после перезагрузки откроется только текстовая консоль (TTY).\n\nПродолжить?",
+            "No graphical desktop will be installed — after reboot you will only get a text console (TTY).\n\nContinue?",
+        ),
+        "no_desktop_confirm_yes" => ("Да, без окружения", "Yes, console only"),
         "gfx_title" => ("Видеодрайвер", "Graphics driver"),
         "gfx_hint" => (
             "Не уверены — оставьте «Все открытые драйверы».\nNvidia GTX 16xx / RTX — выберите «открытый модуль ядра».\nДля виртуальной машины подойдут «Все открытые драйверы» или «VirtualBox».",

@@ -205,6 +205,10 @@ impl InstallState {
         self.profiles.iter().any(|p| p == "Plume")
     }
 
+    pub fn no_desktop(&self) -> bool {
+        self.profiles.len() == 1 && self.profiles[0] == NO_DESKTOP_PROFILE
+    }
+
     pub fn profile_names(&self) -> Vec<&'static str> {
         let mut names = Vec::new();
         for &(disp, prof, _) in DESKTOP_ENVIRONMENTS.iter().chain(WINDOW_MANAGERS.iter()) {
@@ -232,7 +236,7 @@ impl InstallState {
         self.profiles
             .iter()
             .map(String::as_str)
-            .filter(|p| *p != "Plume")
+            .filter(|p| *p != "Plume" && *p != NO_DESKTOP_PROFILE)
             .collect()
     }
 
@@ -246,6 +250,8 @@ impl InstallState {
 }
 
 pub type SharedState = Rc<RefCell<InstallState>>;
+
+pub const NO_DESKTOP_PROFILE: &str = "Minimal";
 
 /// (отображаемое имя, имя профиля archinstall 4.4 или "Plume", greeter)
 pub const DESKTOP_ENVIRONMENTS: &[(&str, &str, &str)] = &[

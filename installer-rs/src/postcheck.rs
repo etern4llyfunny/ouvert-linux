@@ -532,7 +532,7 @@ pub fn verify_installation(
         verify_boot_images(&target_root.join("boot"), &kr.pkgbase, lang)?;
     }
 
-    if plan.gfx == config_gen::NVIDIA_OPEN_GFX {
+    if !plan.no_desktop() && plan.gfx == config_gen::NVIDIA_OPEN_GFX {
         // Соответствует логике archinstall (profiles_handler.py):
         // для ядер с дефисом (linux-cachyos-bore, linux-lts) ставится nvidia-open-dkms,
         // для ванильного `linux` — готовый nvidia-open.

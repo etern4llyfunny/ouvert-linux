@@ -17,10 +17,10 @@ use crate::pages::{form_label, page_shell, Page};
 use crate::install::Installation;
 use crate::state::{
     InstallState, Lang, SharedState, BROWSERS, DESKTOP_ENVIRONMENTS, EDITORS, GFX_DRIVERS,
-    KERNEL_CHOICES, WINDOW_MANAGERS,
+    KERNEL_CHOICES, NO_DESKTOP_PROFILE, WINDOW_MANAGERS,
 };
 use crate::sys;
-use crate::widgets::{attach_kb_focus, Combo, TitledGroupBox};
+use crate::widgets::{attach_kb_focus, Combo, OverlayHost, TitledGroupBox};
 
 // ─────────────────────────── 6. UserPage ───────────────────────────
 
@@ -158,7 +158,7 @@ pub fn validate_user(s: &InstallState) -> Option<String> {
 
 // ─────────────────────────── 7. DesktopPage ───────────────────────────
 
-pub fn build_desktop(state: SharedState) -> Page {
+pub fn build_desktop(state: SharedState, overlay: OverlayHost) -> Page {
     let (root, title, body) = page_shell();
 
     let de_box = TitledGroupBox::new();
@@ -166,31 +166,105 @@ pub fn build_desktop(state: SharedState) -> Page {
     let wm_box = TitledGroupBox::new();
     wm_box.widget.set_hexpand(true);
 
-    for (gbox, items) in [
-        (&de_box.body, DESKTOP_ENVIRONMENTS),
-        (&wm_box.body, WINDOW_MANAGERS),
-    ] {
-        for &(disp, prof, _) in items {
-            let cb = CheckButton::with_label(disp);
-            if state.borrow().profiles.iter().any(|p| p == prof) {
-                cb.set_active(true);
-            }
-            let st = state.clone();
-            cb.connect_toggled(move |b| {
-                let mut s = st.borrow_mut();
-                if b.is_active() {
-                    if !s.profiles.iter().any(|p| p == prof) {
-                        s.profiles.push(prof.into());
-                    }
-                } else {
-                    s.profiles.retain(|p| p != prof);
+    let syncing = Rc::new(Cell::new(false));
+    let profile_cbs: Rc<Vec<(CheckButton, &'static str)>> = {
+        let mut cbs = Vec::new();
+        for (gbox, items) in [
+            (&de_box.body, DESKTOP_ENVIRONMENTS),
+            (&wm_box.body, WINDOW_MANAGERS),
+        ] {
+            for &(disp, prof, _) in items {
+                let cb = CheckButton::with_label(disp);
+                if state.borrow().profiles.iter().any(|p| p == prof) {
+                    cb.set_active(true);
                 }
-            });
-            gbox.append(&cb);
+                let st = state.clone();
+                let sy = syncing.clone();
+                cb.connect_toggled(move |b| {
+                    if sy.get() {
+                        return;
+                    }
+                    let mut s = st.borrow_mut();
+                    if b.is_active() {
+                        s.profiles.retain(|p| p != NO_DESKTOP_PROFILE);
+                        if !s.profiles.iter().any(|p| p == prof) {
+                            s.profiles.push(prof.into());
+                        }
+                    } else {
+                        s.profiles.retain(|p| p != prof);
+                    }
+                });
+                gbox.append(&cb);
+                cbs.push((cb, prof));
+            }
         }
+        Rc::new(cbs)
+    };
+
+    let cb_none = CheckButton::new();
+    cb_none.set_margin_top(6);
+    {
+        let initial_none = state.borrow().no_desktop();
+        if initial_none {
+            syncing.set(true);
+            cb_none.set_active(true);
+            for (cb, _) in profile_cbs.iter() {
+                cb.set_active(false);
+                cb.set_sensitive(false);
+            }
+            syncing.set(false);
+        }
+    }
+    {
+        let st = state.clone();
+        let sy = syncing.clone();
+        let cbs = profile_cbs.clone();
+        let ov = overlay;
+        cb_none.connect_toggled(move |b| {
+            if sy.get() {
+                return;
+            }
+            if b.is_active() {
+                let lang = st.borrow().lang;
+                let st_c = st.clone();
+                let sy_c = sy.clone();
+                let cbs_c = cbs.clone();
+                let b_c = b.clone();
+                ov.confirm(
+                    tr(lang, "no_desktop_confirm_title"),
+                    tr(lang, "no_desktop_confirm_text"),
+                    tr(lang, "no_desktop_confirm_yes"),
+                    tr(lang, "cancel"),
+                    false,
+                    move |ok| {
+                        sy_c.set(true);
+                        if ok {
+                            for (cb, _) in cbs_c.iter() {
+                                cb.set_active(false);
+                                cb.set_sensitive(false);
+                            }
+                            st_c.borrow_mut().profiles = vec![NO_DESKTOP_PROFILE.into()];
+                        } else {
+                            b_c.set_active(false);
+                        }
+                        sy_c.set(false);
+                    },
+                );
+            } else {
+                sy.set(true);
+                for (cb, _) in cbs.iter() {
+                    cb.set_sensitive(true);
+                }
+                st.borrow_mut()
+                    .profiles
+                    .retain(|p| p != NO_DESKTOP_PROFILE);
+                sy.set(false);
+            }
+        });
     }
 
     let row = GtkBox::new(Orientation::Horizontal, 16);
+    row.set_margin_top(8);
     row.append(&de_box.widget);
     row.append(&wm_box.widget);
 
@@ -199,11 +273,13 @@ pub fn build_desktop(state: SharedState) -> Page {
     scroll.set_vexpand(true);
     scroll.set_child(Some(&row));
     body.append(&scroll);
+    body.append(&cb_none);
 
     let retranslate = Rc::new(move |lang: Lang| {
         title.set_text(tr(lang, "desktop_title"));
         de_box.set_title(tr(lang, "de_group"));
         wm_box.set_title(tr(lang, "wm_group"));
+        cb_none.set_label(Some(tr(lang, "no_desktop")));
     });
 
     Page {
@@ -538,7 +614,7 @@ pub fn build_advanced(state: SharedState, kb_mode: &Rc<Cell<bool>>) -> Page {
 
 pub fn build_summary(state: SharedState) -> Page {
     let (root, title, body) = page_shell();
-    let list = GtkBox::new(Orientation::Vertical, 6);
+    let list = GtkBox::new(Orientation::Vertical, 4);
     let scroll = ScrolledWindow::new();
     scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     scroll.set_vexpand(true);
@@ -609,7 +685,9 @@ pub fn build_summary(state: SharedState) -> Page {
                 ),
                 (
                     tr(l, "desktop_label"),
-                    if prof_names.is_empty() {
+                    if s.no_desktop() {
+                        tr(l, "no_desktop_summary").into()
+                    } else if prof_names.is_empty() {
                         ns.into()
                     } else {
                         prof_names.join(", ")
@@ -641,6 +719,7 @@ pub fn build_summary(state: SharedState) -> Page {
                 let lk = Label::new(Some(&format!("{k}:")));
                 lk.add_css_class("muted");
                 lk.set_halign(Align::Start);
+                lk.set_valign(Align::Start);
                 let lv = Label::new(Some(&v));
                 lv.set_halign(Align::Start);
                 lv.set_wrap(true);

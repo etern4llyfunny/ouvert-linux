@@ -478,7 +478,7 @@ fn build_ui(app: &Application, smoke: bool, dump_dir: Option<(String, Rc<Cell<bo
         pages::build_disk(state.clone(), &kb_mode),
         pages::build_partitioning(state.clone(), &kb_mode, overlay_host.clone()),
         pages_rest::build_user(state.clone()),
-        pages_rest::build_desktop(state.clone()),
+        pages_rest::build_desktop(state.clone(), overlay_host.clone()),
         pages_rest::build_gfx(state.clone()),
         pages_rest::build_software(state.clone()),
         pages_rest::build_advanced(state.clone(), &kb_mode),
@@ -1026,5 +1026,22 @@ BYT;
             pages_rest::rebrand_arch("Welcome to Arch Linux!"),
             "Welcome to Ouvert Linux!"
         );
+    }
+
+    #[test]
+    fn no_desktop_uses_minimal_profile_without_nvidia_or_greeter() {
+        let s = InstallState {
+            profiles: vec![state::NO_DESKTOP_PROFILE.into()],
+            gfx: config_gen::NVIDIA_OPEN_GFX.into(),
+            ..InstallState::default()
+        };
+        assert!(s.no_desktop());
+        assert!(s.archinstall_profiles().is_empty());
+        let cfg = config_gen::build_config(&s);
+        assert_eq!(cfg["profile_config"]["profile"]["main"], "Minimal");
+        assert!(cfg["profile_config"]["greeter"].is_null());
+        assert!(cfg["profile_config"]["gfx_driver"].is_null());
+        let pkgs = config_gen::build_packages(&s);
+        assert!(!pkgs.iter().any(|p| p == "nvidia-utils" || p == "lib32-nvidia-utils"));
     }
 }
