@@ -1,18 +1,20 @@
 # Maintainer: dispaly
 pkgname=ouvert-branding
 pkgver=1.0
-pkgrel=8
-pkgdesc="Оформление Ouvert Linux: обои, логотип, конфиг fastfetch"
+pkgrel=9
+pkgdesc="Оформление Ouvert Linux: обои, тема GRUB, логотип, конфиг fastfetch"
 arch=('any')
 url="https://example.com/ouvert"
 license=('LicenseRef-Ouvert')
 depends=('fastfetch' 'bash')
+install=ouvert-branding.install
 # chafa нужен только для генерации fastfetch-logo.ansi (делается заранее),
 # в рантайме лого статичен, поэтому в depends его нет.
 source=('ouvert.png'
         'ouvert-walp.png'
         'ouvert-logo.png'
         'grub-bg.png'
+        'ouvert-grub-theme.tar.gz'
         'fastfetch-logo.ansi'
         'fastfetch-logo-ascii.txt'
         'fastfetch-config.jsonc'
@@ -26,6 +28,7 @@ sha256sums=('9ecca6a8f64ccabaaf4278f942eb8c325fe943b89d3c41736a445d00814518a1'
             'da108f3ff4be71b8ce8ac6b466d058b1409d30c240c6923845a4c029d012667d'
             '81d6230bba147e45a24e478abeb7b43e9055231a245e66bd388f209488d6fb3e'
             'd5fa5e211950f79c2ff52e4cd9a3df170c5def339934c9f76dbd2679656ed9c9'
+            '2e22eba88aa501836b35e697601410531199848085d590289a5e09005c899730'
             'c352514a115d50a66656ee352ec67095b2bb8daddd0c9b8f4ac59ce2c3c6e3f3'
             'a610095d856837d0a4b616ae085b99e2c93859c8e7632f90d27b09785b7cd1e2'
             '277f2097bcf252d0f991c6f10c29c1347641feed25adbd59287a85f4c060296f'
@@ -48,6 +51,11 @@ package() {
     install -Dm644 "$srcdir/grub-bg.png"              "$pkgdir/usr/share/ouvert/grub-bg.png"
     install -Dm644 "$srcdir/fastfetch-logo.ansi"      "$pkgdir/usr/share/ouvert/fastfetch-logo.ansi"
     install -Dm644 "$srcdir/fastfetch-logo-ascii.txt" "$pkgdir/usr/share/ouvert/fastfetch-logo-ascii.txt"
+
+    # Тема GRUB в стиле Plume Graphite («Зарево»)
+    install -d "$pkgdir/usr/share/grub/themes/ouvert"
+    cp -a "$srcdir/grub-theme/." "$pkgdir/usr/share/grub/themes/ouvert/"
+    chmod -R a+rX "$pkgdir/usr/share/grub/themes/ouvert"
 
     # Конфиг fastfetch для будущих пользователей (новый юзер копирует /etc/skel)
     install -Dm644 "$srcdir/fastfetch-config.jsonc" "$pkgdir/etc/skel/.config/fastfetch/config.jsonc"

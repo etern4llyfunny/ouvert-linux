@@ -403,8 +403,13 @@ set_grub_var() {{
   fi
 }}
 set_grub_var GRUB_DISTRIBUTOR '"Ouvert"'
-set_grub_var GRUB_BACKGROUND '"/usr/share/ouvert/grub-bg.png"'
-set_grub_var GRUB_TERMINAL_OUTPUT 'console'
+if grep -q '^GRUB_BACKGROUND=' /etc/default/grub; then
+  sed -i 's|^GRUB_BACKGROUND=|#GRUB_BACKGROUND=|' /etc/default/grub
+fi
+set_grub_var GRUB_THEME '"/usr/share/grub/themes/ouvert/theme.txt"'
+set_grub_var GRUB_TERMINAL_OUTPUT 'gfxterm'
+set_grub_var GRUB_GFXMODE 'auto'
+set_grub_var GRUB_GFXPAYLOAD_LINUX 'keep'
 set_grub_var GRUB_DISABLE_OS_PROBER 'false'
 set_grub_var GRUB_DISABLE_BOOTNEXT 'true'
 set_grub_var GRUB_DEFAULT 0

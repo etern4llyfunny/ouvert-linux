@@ -593,15 +593,22 @@ def build_custom_commands(state: dict) -> list[str]:
         # (пакет ouvert-branding), pixmaps — штатный fallback поиска иконок.
         "LOGO=ouvert\n"
         "OSREOF\n"
-        # GRUB: имя в пунктах меню + фоновая картинка. 10_linux сам
+        # GRUB: имя в пунктах меню + графическая тема Plume Graphite. 10_linux сам
         # дописывает " Linux" к GRUB_DISTRIBUTOR (Bug 66: было «Ouvert Linux Linux»).
         "sed -i 's|^#\\?GRUB_DISTRIBUTOR=.*|GRUB_DISTRIBUTOR=\"Ouvert\"|' /etc/default/grub\n"
-        "grep -q '^GRUB_BACKGROUND=' /etc/default/grub"
-        " && sed -i 's|^GRUB_BACKGROUND=.*|GRUB_BACKGROUND=\"/usr/share/ouvert/grub-bg.png\"|' /etc/default/grub"
-        " || echo 'GRUB_BACKGROUND=\"/usr/share/ouvert/grub-bg.png\"' >> /etc/default/grub\n"
-        "grep -q '^GRUB_TERMINAL_OUTPUT=' /etc/default/grub"
-        " && sed -i 's|^GRUB_TERMINAL_OUTPUT=.*|GRUB_TERMINAL_OUTPUT=console|' /etc/default/grub"
-        " || echo 'GRUB_TERMINAL_OUTPUT=console' >> /etc/default/grub\n"
+        "sed -i 's|^GRUB_BACKGROUND=|#GRUB_BACKGROUND=|' /etc/default/grub\n"
+        "grep -q '^#\\?GRUB_THEME=' /etc/default/grub"
+        " && sed -i 's|^#\\?GRUB_THEME=.*|GRUB_THEME=\"/usr/share/grub/themes/ouvert/theme.txt\"|' /etc/default/grub"
+        " || echo 'GRUB_THEME=\"/usr/share/grub/themes/ouvert/theme.txt\"' >> /etc/default/grub\n"
+        "grep -q '^#\\?GRUB_TERMINAL_OUTPUT=' /etc/default/grub"
+        " && sed -i 's|^#\\?GRUB_TERMINAL_OUTPUT=.*|GRUB_TERMINAL_OUTPUT=gfxterm|' /etc/default/grub"
+        " || echo 'GRUB_TERMINAL_OUTPUT=gfxterm' >> /etc/default/grub\n"
+        "grep -q '^#\\?GRUB_GFXMODE=' /etc/default/grub"
+        " && sed -i 's|^#\\?GRUB_GFXMODE=.*|GRUB_GFXMODE=auto|' /etc/default/grub"
+        " || echo 'GRUB_GFXMODE=auto' >> /etc/default/grub\n"
+        "grep -q '^#\\?GRUB_GFXPAYLOAD_LINUX=' /etc/default/grub"
+        " && sed -i 's|^#\\?GRUB_GFXPAYLOAD_LINUX=.*|GRUB_GFXPAYLOAD_LINUX=keep|' /etc/default/grub"
+        " || echo 'GRUB_GFXPAYLOAD_LINUX=keep' >> /etc/default/grub\n"
         # bug 25: включить поиск чужих ОС (GRUB >= 2.06 выключает его по умолчанию)
         "grep -q '^GRUB_DISABLE_OS_PROBER=' /etc/default/grub"
         " && sed -i 's|^GRUB_DISABLE_OS_PROBER=.*|GRUB_DISABLE_OS_PROBER=false|' /etc/default/grub"

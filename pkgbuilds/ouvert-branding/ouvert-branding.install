@@ -1,0 +1,59 @@
+_set_grub_var() {
+  local k="$1" v="$2" file=/etc/default/grub
+  if grep -q "^${k}=" "$file"; then
+    sed -i "s|^${k}=.*|${k}=${v}|" "$file"
+  elif grep -q "^#${k}=" "$file"; then
+    sed -i "s|^#${k}=.*|${k}=${v}|" "$file"
+  else
+    printf '%s=%s\n' "$k" "$v" >> "$file"
+  fi
+}
+
+_apply_ouvert_grub_theme() {
+  local file=/etc/default/grub
+  local theme=/usr/share/grub/themes/ouvert/theme.txt
+
+  # На свежей установке через pacstrap /etc/default/grub может ещё не существовать
+  # или быть ненастроенным; в любом случае никогда не валим транзакцию pacman.
+  [ -f "$file" ] && [ -f "$theme" ] || return 0
+
+  local changed=0
+  if ! grep -qxF "GRUB_THEME=\"${theme}\"" "$file" && ! grep -qxF "GRUB_THEME='${theme}'" "$file"; then
+    _set_grub_var GRUB_THEME "\"${theme}\""
+    changed=1
+  fi
+
+  if ! grep -qxE "GRUB_TERMINAL_OUTPUT=['\"]?gfxterm['\"]?" "$file"; then
+    _set_grub_var GRUB_TERMINAL_OUTPUT "gfxterm"
+    changed=1
+  fi
+
+  if ! grep -qxE "GRUB_GFXMODE=.*" "$file"; then
+    _set_grub_var GRUB_GFXMODE "auto"
+    changed=1
+  fi
+
+  if ! grep -qxE "GRUB_GFXPAYLOAD_LINUX=.*" "$file"; then
+    _set_grub_var GRUB_GFXPAYLOAD_LINUX "keep"
+    changed=1
+  fi
+
+  # Старый плоский фон больше не нужен, если активна графическая тема
+  if grep -q '^GRUB_BACKGROUND=' "$file"; then
+    sed -i 's|^GRUB_BACKGROUND=|#GRUB_BACKGROUND=|' "$file"
+    changed=1
+  fi
+
+  # Пересобираем grub.cfg только если он уже существует и настройки менялись
+  if [ "$changed" -eq 1 ] && [ -f /boot/grub/grub.cfg ] && command -v grub-mkconfig >/dev/null 2>&1; then
+    grub-mkconfig -o /boot/grub/grub.cfg || true
+  fi
+}
+
+post_install() {
+  _apply_ouvert_grub_theme
+}
+
+post_upgrade() {
+  _apply_ouvert_grub_theme
+}
