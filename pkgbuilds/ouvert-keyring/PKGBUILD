@@ -1,5 +1,5 @@
 pkgname=ouvert-keyring
-pkgver=20261111
+pkgver=20261225
 pkgrel=1
 pkgdesc='Ouvert Linux PGP keyring'
 arch=('any')
