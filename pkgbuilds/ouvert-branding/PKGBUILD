@@ -1,7 +1,7 @@
 # Maintainer: dispaly
 pkgname=ouvert-branding
 pkgver=1.0
-pkgrel=9
+pkgrel=10
 pkgdesc="Оформление Ouvert Linux: обои, тема GRUB, логотип, конфиг fastfetch"
 arch=('any')
 url="https://example.com/ouvert"

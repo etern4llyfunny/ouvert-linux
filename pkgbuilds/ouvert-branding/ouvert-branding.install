@@ -9,15 +9,63 @@ _set_grub_var() {
   fi
 }
 
+_grub_theme_readable() {
+  local path="$1"
+  [ -r /usr/share/grub/grub-mkconfig_lib ] || return 0
+  (
+    pkgdatadir=/usr/share/grub
+    . /usr/share/grub/grub-mkconfig_lib
+    if [ -r /etc/default/grub ]; then
+      . /etc/default/grub >/dev/null 2>&1 || true
+    fi
+    is_path_readable_by_grub "$path"
+  )
+}
+
+_sync_boot_theme() {
+  local src=/usr/share/grub/themes/ouvert
+  local dst=/boot/grub/themes/ouvert
+  local tmp="/boot/grub/themes/.ouvert-new.$$"
+  [ -d /boot/grub ] || return 1
+  rm -rf "$tmp" || return 1
+  if ! mkdir -p "$tmp" || ! cp -r --no-preserve=ownership,mode "$src/." "$tmp/"; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  rm -rf "$dst" || { rm -rf "$tmp"; return 1; }
+  if ! mv "$tmp" "$dst"; then
+    rm -rf "$tmp"
+    return 1
+  fi
+}
+
 _apply_ouvert_grub_theme() {
   local file=/etc/default/grub
-  local theme=/usr/share/grub/themes/ouvert/theme.txt
+  local usr_theme=/usr/share/grub/themes/ouvert/theme.txt
+  local boot_theme=/boot/grub/themes/ouvert/theme.txt
+  local theme="$usr_theme"
 
   # На свежей установке через pacstrap /etc/default/grub может ещё не существовать
   # или быть ненастроенным; в любом случае никогда не валим транзакцию pacman.
-  [ -f "$file" ] && [ -f "$theme" ] || return 0
+  [ -f "$file" ] && [ -f "$usr_theme" ] || return 0
 
   local changed=0
+  local need_boot=0
+  if ! _grub_theme_readable "$usr_theme"; then
+    need_boot=1
+  elif grep -qxE "GRUB_THEME=['\"]?${boot_theme}['\"]?" "$file"; then
+    need_boot=1
+  fi
+
+  if [ "$need_boot" -eq 1 ]; then
+    if _sync_boot_theme; then
+      theme="$boot_theme"
+      changed=1
+    elif grep -qxE "GRUB_THEME=['\"]?${boot_theme}['\"]?" "$file"; then
+      theme="$boot_theme"
+    fi
+  fi
+
   if ! grep -qxF "GRUB_THEME=\"${theme}\"" "$file" && ! grep -qxF "GRUB_THEME='${theme}'" "$file"; then
     _set_grub_var GRUB_THEME "\"${theme}\""
     changed=1

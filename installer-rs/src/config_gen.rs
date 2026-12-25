@@ -406,7 +406,31 @@ set_grub_var GRUB_DISTRIBUTOR '"Ouvert"'
 if grep -q '^GRUB_BACKGROUND=' /etc/default/grub; then
   sed -i 's|^GRUB_BACKGROUND=|#GRUB_BACKGROUND=|' /etc/default/grub
 fi
-set_grub_var GRUB_THEME '"/usr/share/grub/themes/ouvert/theme.txt"'
+grub_theme_src=/usr/share/grub/themes/ouvert
+grub_theme="$grub_theme_src/theme.txt"
+if [ -f "$grub_theme" ] && [ -r /usr/share/grub/grub-mkconfig_lib ] && ! (
+  pkgdatadir=/usr/share/grub
+  . /usr/share/grub/grub-mkconfig_lib
+  if [ -r /etc/default/grub ]; then
+    . /etc/default/grub >/dev/null 2>&1 || true
+  fi
+  is_path_readable_by_grub "$grub_theme"
+); then
+  if [ -d /boot/grub ]; then
+    grub_theme_dst=/boot/grub/themes/ouvert
+    grub_theme_tmp="/boot/grub/themes/.ouvert-new.$$"
+    rm -rf "$grub_theme_tmp"
+    if mkdir -p "$grub_theme_tmp" && cp -r --no-preserve=ownership,mode "$grub_theme_src/." "$grub_theme_tmp/"; then
+      rm -rf "$grub_theme_dst"
+      mv "$grub_theme_tmp" "$grub_theme_dst"
+      grub_theme="$grub_theme_dst/theme.txt"
+    else
+      rm -rf "$grub_theme_tmp"
+      exit 1
+    fi
+  fi
+fi
+set_grub_var GRUB_THEME "\"$grub_theme\""
 set_grub_var GRUB_TERMINAL_OUTPUT 'gfxterm'
 set_grub_var GRUB_GFXMODE 'auto'
 set_grub_var GRUB_GFXPAYLOAD_LINUX 'keep'
@@ -918,6 +942,42 @@ grub_file_is_not_garbage ./boot/vmlinuz-linux-lts
             .args(["-eu", "-c", &script, "./10_linux"])
             .current_dir(&dir).env_clear().env("PATH", "/usr/bin:/bin").env("TMPDIR", ".")
             .status().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn grub_theme_falls_back_to_boot_when_root_unreadable() {
+        let dir = gtk4::glib::mkdtemp(std::env::temp_dir().join("ouvert-theme-XXXXXX")).unwrap();
+        let commands = build_custom_commands(&InstallState::default());
+        let grub = commands.iter().find(|s| s.contains("GRUB_THEME")).unwrap();
+        assert!(std::process::Command::new("bash").args(["-n", "-c", grub]).status().unwrap().success());
+        let start = grub.find("grub_theme_src=").unwrap();
+        let end = grub[start..].find("set_grub_var GRUB_TERMINAL_OUTPUT").unwrap() + start;
+        let snippet = grub[start..end]
+            .replace("/usr/share/grub", "./usr/share/grub")
+            .replace("/etc/default/grub", "./etc/default/grub")
+            .replace("/boot/grub", "./boot/grub");
+        let script = format!(r#"
+set -e
+set_grub_var() {{ printf '%s=%s\n' "$1" "$2" > ./etc/default/grub; }}
+mkdir -p boot/grub etc/default usr/share/grub/themes/ouvert
+: > ./etc/default/grub
+echo theme > ./usr/share/grub/themes/ouvert/theme.txt
+echo 'is_path_readable_by_grub() {{ return 0; }}' > ./usr/share/grub/grub-mkconfig_lib
+{snippet}
+test "$(cat ./etc/default/grub)" = 'GRUB_THEME="./usr/share/grub/themes/ouvert/theme.txt"'
+test ! -e ./boot/grub/themes/ouvert
+echo 'is_path_readable_by_grub() {{ return 1; }}' > ./usr/share/grub/grub-mkconfig_lib
+{snippet}
+test "$(cat ./etc/default/grub)" = 'GRUB_THEME="./boot/grub/themes/ouvert/theme.txt"'
+test "$(cat ./boot/grub/themes/ouvert/theme.txt)" = theme
+"#);
+        let status = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .current_dir(&dir)
+            .status()
+            .unwrap();
         fs::remove_dir_all(dir).unwrap();
         assert!(status.success());
     }
